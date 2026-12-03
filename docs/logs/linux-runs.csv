@@ -1,3 +1,4 @@
 date,port_commit,wiikit_commit,disc,gpu,run_seconds,game_frames,gl_draws,reached,notes
 2026-12-02,25d7c7d,a60fb59,SLSEXJ (NA),AMD Radeon renoir / Mesa 26.2.5 radeonsi,160,3409,1949457,Chapter 1 cave + Vaulting tutorial,first boot on Linux; scripted A every 4 s from 50 s; --no-audio; no source changes needed
 2026-12-02,25d7c7d,a60fb59,SLSEXJ (NA),AMD Radeon renoir / Mesa 26.2.5 radeonsi,,,,first save point,played by hand by Tanner; reported as running well; not recorded (recording added after this run)
+2026-12-02,25d7c7d,a60fb59,SLSEXJ (NA),AMD Radeon renoir / Mesa 26.2.5 radeonsi,447,13359,135043737,,recorded play session by Tanner; average 30.0 fps and 1 of 445 seconds under 25; opening cutscene is quiet by design

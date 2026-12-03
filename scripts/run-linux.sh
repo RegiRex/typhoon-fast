@@ -11,7 +11,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 B="$ROOT/upstream/pc-thelaststory/build"
 cd "$B/run1"
-GAME=(../recomp-build/wiiboot ../extract --symbols ../recomp/symbols.tsv
+IMAGE="$(cat ../extract/image.txt)"
+[ -f "$IMAGE" ] || { echo "The disc image is not at $IMAGE any more. Run scripts/build-linux.sh with its new path."; exit 1; }
+GAME=(../recomp-build/wiiboot ../extract --image "$IMAGE" --symbols ../recomp/symbols.tsv
       --nand ../nand --fonts ../fonts --shader-list ../../tools/shaderlist.txt)
 if [ "${RECORD:-1}" = 0 ]; then exec "${GAME[@]}" "$@"; fi
 

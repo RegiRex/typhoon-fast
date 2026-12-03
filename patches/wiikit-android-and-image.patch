@@ -1,0 +1,588 @@
+diff --git i/runtime/disc.cpp w/runtime/disc.cpp
+index 356b1e4..e024cbe 100644
+--- i/runtime/disc.cpp
++++ w/runtime/disc.cpp
+@@ -13,6 +13,9 @@
+ #include <cstring>
+ #include <map>
+ #include <vector>
++
++bool image_open_for(const std::string& root);       // image.cpp
++void image_read(uint64_t off, uint8_t* out, size_t n);
+ #ifndef _WIN32
+ #define _fseeki64 fseeko
+ #define _ftelli64 ftello
+@@ -24,6 +27,7 @@ struct Region { uint64_t off, size; std::string path; };
+ std::vector<Region> g_regions;
+ std::map<std::string, FILE*> g_files;
+ std::vector<uint8_t> g_boot, g_fst;
++bool g_image = false;                                // read from a disc image (--image)
+ int g_shift = 2;                                     // offsets in boot.bin and the FST: >> 2 on the Wii
+ 
+ uint32_t be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+@@ -78,6 +82,8 @@ bool disc_open(const char* dir) {
+     g_fst = slurp(root + "/sys/fst.bin");
+     if (g_boot.size() < 0x440 || g_fst.size() < 12) return false;
+     g_shift = disc_is_gamecube() ? 0 : 2;
++    if (!g_image) g_image = image_open_for(root);
++    if (g_image) return true;
+     add(0, root + "/sys/boot.bin");
+     add(0x440, root + "/sys/bi2.bin");
+     add(0x2440, root + "/sys/apploader.img");
+@@ -90,6 +96,7 @@ bool disc_open(const char* dir) {
+ 
+ size_t disc_read(uint64_t off, void* dst, size_t n) {
+     uint8_t* out = static_cast<uint8_t*>(dst);
++    if (g_image) { image_read(off, out, n); return n; }
+     std::memset(out, 0, n);
+     auto it = std::upper_bound(g_regions.begin(), g_regions.end(), off,
+                                [](uint64_t o, const Region& r) { return o < r.off; });
+diff --git i/runtime/disc.h w/runtime/disc.h
+index 6709dd6..171889a 100644
+--- i/runtime/disc.h
++++ w/runtime/disc.h
+@@ -5,6 +5,7 @@
+ #include <cstdint>
+ #include <vector>
+ 
++void disc_set_image(const char* wbfs_or_iso);         // before disc_open: read the files from it (image.cpp)
+ bool disc_open(const char* extract_dir);             // sys/ and files/ from wiikit.disc --extract
+ size_t disc_read(uint64_t off, void* dst, size_t n); // partition (GameCube: disc) offset; gaps read as zeros
+ const std::vector<uint8_t>& disc_boot();             // boot.bin: the disc header
+diff --git i/runtime/gl.h w/runtime/gl.h
+index 3d2da4e..284ca3f 100644
+--- i/runtime/gl.h
++++ w/runtime/gl.h
+@@ -86,3 +86,9 @@
+ #define WIIKIT_GL_DECLARE(T, n) extern T n;
+ WIIKIT_GL_FUNCS(WIIKIT_GL_DECLARE)
+ #undef WIIKIT_GL_DECLARE
++
++// OpenGL ES 3.2 in place of OpenGL 4.5 (gles.cpp)
++#include <string>
++extern bool g_gles;
++bool gles_install();
++std::string gles_shader(GLenum type, const std::string& desktop_source);
+diff --git i/runtime/gles.cpp w/runtime/gles.cpp
+new file mode 100644
+index 0000000..8a24797
+--- /dev/null
++++ w/runtime/gles.cpp
+@@ -0,0 +1,244 @@
++// OpenGL ES 3.2 under the renderer (Android; on a PC, WIIKIT_GLES=1).
++//
++// video.cpp is written for desktop OpenGL 4.5, whose functions name the object
++// they change. ES changes whatever is bound. Each missing function is made here
++// from the ES ones and put in the pointer video.cpp calls (gl.h), so the
++// renderer itself is the same code on both. Shaders: gles_shader.
++//
++// Not the same as on the desktop:
++//   logic ops       ES has none: the nearest blend (as Dolphin does)
++//   LOD bias        ES samplers have none: ignored
++//   viewport        whole pixels
++//   depth readback  ES cannot read it: zeros (the CPU peeking at the EFB's Z)
++#include "gl.h"
++#include "rt.h"
++#include <SDL3/SDL.h>
++#include <cmath>
++#include <cstring>
++#include <string>
++
++namespace {
++
++#define ES_FUNCS(X)                                                                                 \
++    X(PFNGLENABLEPROC, glEnable) X(PFNGLDISABLEPROC, glDisable)                                     \
++    X(PFNGLBLENDFUNCSEPARATEPROC, glBlendFuncSeparate) X(PFNGLBLENDEQUATIONPROC, glBlendEquation)   \
++    X(PFNGLREADPIXELSPROC, glReadPixels) X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer)             \
++    X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray)                                                  \
++    X(PFNGLVIEWPORTPROC, glViewport) X(PFNGLCLEARDEPTHFPROC, glClearDepthf)                         \
++    X(PFNGLGENBUFFERSPROC, glGenBuffers) X(PFNGLBINDBUFFERPROC, glBindBuffer)                       \
++    X(PFNGLBUFFERSUBDATAPROC, glBufferSubData) X(PFNGLMAPBUFFERRANGEPROC, glMapBufferRange)         \
++    X(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays) X(PFNGLBINDVERTEXBUFFERPROC, glBindVertexBuffer) \
++    X(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray)                                  \
++    X(PFNGLVERTEXATTRIBFORMATPROC, glVertexAttribFormat)                                            \
++    X(PFNGLVERTEXATTRIBIFORMATPROC, glVertexAttribIFormat)                                          \
++    X(PFNGLVERTEXATTRIBBINDINGPROC, glVertexAttribBinding)                                          \
++    X(PFNGLGENTEXTURESPROC, glGenTextures) X(PFNGLBINDTEXTUREPROC, glBindTexture)                   \
++    X(PFNGLACTIVETEXTUREPROC, glActiveTexture) X(PFNGLTEXSTORAGE2DPROC, glTexStorage2D)             \
++    X(PFNGLTEXSUBIMAGE2DPROC, glTexSubImage2D) X(PFNGLTEXPARAMETERIPROC, glTexParameteri)           \
++    X(PFNGLGENSAMPLERSPROC, glGenSamplers) X(PFNGLSAMPLERPARAMETERFPROC, glSamplerParameterf)       \
++    X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers)                                                  \
++    X(PFNGLFRAMEBUFFERTEXTURE2DPROC, glFramebufferTexture2D)                                        \
++    X(PFNGLBLITFRAMEBUFFERPROC, glBlitFramebuffer)                                                  \
++    X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, glCheckFramebufferStatus)                                    \
++    X(PFNGLDRAWARRAYSPROC, glDrawArrays) X(PFNGLDRAWELEMENTSBASEVERTEXPROC, glDrawElementsBaseVertex)
++
++struct {
++#define ES_DECLARE(T, n) T n;
++    ES_FUNCS(ES_DECLARE)
++#undef ES_DECLARE
++    PFNGLBUFFERSTORAGEPROC glBufferStorage;
++    PFNGLCLIPCONTROLPROC glClipControl;
++} es;
++
++GLuint draw_fb = 0, read_fb = 0;                     // as the renderer bound them
++GLuint read_tmp = 0;                                 // glGetTextureImage's framebuffer
++constexpr GLuint SCRATCH = 15;                       // the texture unit objects are changed on
++constexpr GLenum BUF = GL_COPY_WRITE_BUFFER;
++
++void tex(GLuint t) { es.glActiveTexture(GL_TEXTURE0 + SCRATCH); es.glBindTexture(GL_TEXTURE_2D, t); }
++void restore_fb() {
++    es.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fb);
++    es.glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fb);
++}
++
++void APIENTRY e_Enable(GLenum c) { if (c != GL_COLOR_LOGIC_OP) es.glEnable(c); }
++void APIENTRY e_Disable(GLenum c) { if (c != GL_COLOR_LOGIC_OP) es.glDisable(c); }
++void APIENTRY e_LogicOp(GLenum op) {                 // called with blending off, after the renderer "enabled" logic ops
++    GLenum s = GL_ONE, d = GL_ZERO;
++    switch (op) {
++    case GL_CLEAR: s = GL_ZERO; break;
++    case GL_AND: s = GL_DST_COLOR; break;
++    case GL_AND_REVERSE: s = GL_ONE_MINUS_DST_COLOR; break;
++    case GL_COPY: return;
++    case GL_AND_INVERTED: s = GL_ZERO; d = GL_ONE_MINUS_SRC_COLOR; break;
++    case GL_NOOP: s = GL_ZERO; d = GL_ONE; break;
++    case GL_XOR: s = GL_ONE_MINUS_DST_COLOR; d = GL_ONE_MINUS_SRC_COLOR; break;
++    case GL_OR: d = GL_ONE_MINUS_SRC_COLOR; break;
++    case GL_INVERT: s = GL_ONE_MINUS_DST_COLOR; break;
++    default: break;                                  // the inverted-source ones: as a copy
++    }
++    es.glEnable(GL_BLEND);
++    es.glBlendEquation(GL_FUNC_ADD);
++    es.glBlendFuncSeparate(s, d, s, d);
++}
++void APIENTRY e_ClearDepth(GLdouble d) { es.glClearDepthf((GLfloat)d); }
++void APIENTRY e_ViewportIndexedf(GLuint, GLfloat x, GLfloat y, GLfloat w, GLfloat h) {
++    GLint x0 = (GLint)std::lround(x), y0 = (GLint)std::lround(y);
++    es.glViewport(x0, y0, (GLint)std::lround(x + w) - x0, (GLint)std::lround(y + h) - y0);
++}
++void APIENTRY e_ClipControl(GLenum o, GLenum d) { if (es.glClipControl) es.glClipControl(o, d); }
++void APIENTRY e_ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, void* p) {
++    if (f == GL_DEPTH_COMPONENT) { std::memset(p, 0, (size_t)w * h * 4); return; }
++    es.glReadPixels(x, y, w, h, f, t, p);
++}
++
++void APIENTRY e_MultiDrawArrays(GLenum m, const GLint* first, const GLsizei* n, GLsizei k) {
++    for (GLsizei i = 0; i < k; ++i) es.glDrawArrays(m, first[i], n[i]);
++}
++void APIENTRY e_MultiDrawElementsBaseVertex(GLenum m, const GLsizei* n, GLenum t, const void* const* at, GLsizei k,
++                                            const GLint* base) {
++    for (GLsizei i = 0; i < k; ++i) es.glDrawElementsBaseVertex(m, n[i], t, at[i], base[i]);
++}
++
++void APIENTRY e_CreateBuffers(GLsizei n, GLuint* b) { es.glGenBuffers(n, b); }
++void APIENTRY e_NamedBufferStorage(GLuint b, GLsizeiptr n, const void* d, GLbitfield f) {
++    es.glBindBuffer(BUF, b);
++    es.glBufferStorage(BUF, n, d, f);
++}
++void APIENTRY e_NamedBufferSubData(GLuint b, GLintptr o, GLsizeiptr n, const void* d) {
++    es.glBindBuffer(BUF, b);
++    es.glBufferSubData(BUF, o, n, d);
++}
++void APIENTRY e_InvalidateBufferData(GLuint) {}      // a hint
++void* APIENTRY e_MapNamedBufferRange(GLuint b, GLintptr o, GLsizeiptr n, GLbitfield f) {
++    es.glBindBuffer(BUF, b);
++    return es.glMapBufferRange(BUF, o, n, f);
++}
++
++void APIENTRY e_CreateVertexArrays(GLsizei n, GLuint* a) { es.glGenVertexArrays(n, a); }
++void APIENTRY e_VertexArrayVertexBuffer(GLuint a, GLuint i, GLuint b, GLintptr o, GLsizei s) {
++    es.glBindVertexArray(a);
++    es.glBindVertexBuffer(i, b, o, s);
++}
++void APIENTRY e_VertexArrayElementBuffer(GLuint a, GLuint b) {
++    es.glBindVertexArray(a);
++    es.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, b);
++}
++void APIENTRY e_EnableVertexArrayAttrib(GLuint a, GLuint i) { es.glBindVertexArray(a); es.glEnableVertexAttribArray(i); }
++void APIENTRY e_VertexArrayAttribFormat(GLuint a, GLuint i, GLint n, GLenum t, GLboolean norm, GLuint o) {
++    es.glBindVertexArray(a);
++    es.glVertexAttribFormat(i, n, t, norm, o);
++}
++void APIENTRY e_VertexArrayAttribIFormat(GLuint a, GLuint i, GLint n, GLenum t, GLuint o) {
++    es.glBindVertexArray(a);
++    es.glVertexAttribIFormat(i, n, t, o);
++}
++void APIENTRY e_VertexArrayAttribBinding(GLuint a, GLuint i, GLuint b) { es.glBindVertexArray(a); es.glVertexAttribBinding(i, b); }
++
++void APIENTRY e_CreateTextures(GLenum, GLsizei n, GLuint* t) { es.glGenTextures(n, t); }
++void APIENTRY e_TextureStorage2D(GLuint t, GLsizei l, GLenum f, GLsizei w, GLsizei h) {
++    tex(t);
++    es.glTexStorage2D(GL_TEXTURE_2D, l, f, w, h);
++}
++void APIENTRY e_TextureSubImage2D(GLuint t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum ty, const void* p) {
++    tex(t);
++    es.glTexSubImage2D(GL_TEXTURE_2D, l, x, y, w, h, f, ty, p);
++}
++void APIENTRY e_TextureParameteri(GLuint t, GLenum p, GLint v) { tex(t); es.glTexParameteri(GL_TEXTURE_2D, p, v); }
++void APIENTRY e_BindTextureUnit(GLuint u, GLuint t) { es.glActiveTexture(GL_TEXTURE0 + u); es.glBindTexture(GL_TEXTURE_2D, t); }
++void APIENTRY e_GetTextureImage(GLuint t, GLint l, GLenum f, GLenum ty, GLsizei, void* p) {
++    GLint w = 0, h = 0;
++    tex(t);
++    static auto level = reinterpret_cast<PFNGLGETTEXLEVELPARAMETERIVPROC>(SDL_GL_GetProcAddress("glGetTexLevelParameteriv"));
++    level(GL_TEXTURE_2D, l, GL_TEXTURE_WIDTH, &w);
++    level(GL_TEXTURE_2D, l, GL_TEXTURE_HEIGHT, &h);
++    if (!read_tmp) es.glGenFramebuffers(1, &read_tmp);
++    es.glBindFramebuffer(GL_READ_FRAMEBUFFER, read_tmp);
++    es.glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, l);
++    es.glReadPixels(0, 0, w, h, f, ty, p);
++    restore_fb();
++}
++void APIENTRY e_CreateSamplers(GLsizei n, GLuint* s) { es.glGenSamplers(n, s); }
++void APIENTRY e_SamplerParameterf(GLuint s, GLenum p, GLfloat v) { if (p != GL_TEXTURE_LOD_BIAS) es.glSamplerParameterf(s, p, v); }
++
++void APIENTRY e_BindFramebuffer(GLenum target, GLuint f) {
++    if (target != GL_READ_FRAMEBUFFER) draw_fb = f;
++    if (target != GL_DRAW_FRAMEBUFFER) read_fb = f;
++    es.glBindFramebuffer(target, f);
++}
++void APIENTRY e_CreateFramebuffers(GLsizei n, GLuint* f) { es.glGenFramebuffers(n, f); }
++void APIENTRY e_NamedFramebufferTexture(GLuint f, GLenum at, GLuint t, GLint l) {
++    es.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, f);
++    es.glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, at, GL_TEXTURE_2D, t, l);
++    es.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fb);
++}
++void APIENTRY e_BlitNamedFramebuffer(GLuint from, GLuint to, GLint a, GLint b, GLint c, GLint d, GLint e, GLint f, GLint g,
++                                     GLint h, GLbitfield mask, GLenum filter) {
++    es.glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
++    es.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
++    es.glBlitFramebuffer(a, b, c, d, e, f, g, h, mask, filter);
++    restore_fb();
++}
++GLenum APIENTRY e_CheckNamedFramebufferStatus(GLuint f, GLenum) {
++    es.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, f);
++    GLenum s = es.glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
++    es.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fb);
++    return s;
++}
++
++}  // namespace
++
++bool g_gles = false;
++
++// Fills in the pointers ES lacks; the others are loaded by video.cpp as on the desktop.
++bool gles_install() {
++    bool ok = true;
++#define ES_LOAD(T, n)                                                          \
++    es.n = reinterpret_cast<T>(SDL_GL_GetProcAddress(#n));                     \
++    if (!es.n) { rt_log("video: no %s", #n); ok = false; }
++    ES_FUNCS(ES_LOAD)
++#undef ES_LOAD
++    es.glBufferStorage = reinterpret_cast<PFNGLBUFFERSTORAGEPROC>(SDL_GL_GetProcAddress("glBufferStorageEXT"));
++    if (!SDL_GL_ExtensionSupported("GL_EXT_buffer_storage") || !es.glBufferStorage) {
++        rt_log("video: the driver has no GL_EXT_buffer_storage");
++        ok = false;
++    }
++    if (!SDL_GL_ExtensionSupported("GL_EXT_blend_func_extended")) {
++        rt_log("video: the driver has no GL_EXT_blend_func_extended");
++        ok = false;
++    }
++    if (SDL_GL_ExtensionSupported("GL_EXT_clip_control"))
++        es.glClipControl = reinterpret_cast<PFNGLCLIPCONTROLPROC>(SDL_GL_GetProcAddress("glClipControlEXT"));
++    rt_log("video: OpenGL ES; clip control %s", es.glClipControl ? "yes" : "no (in the shaders)");
++    glEnable = e_Enable; glDisable = e_Disable; glLogicOp = e_LogicOp; glClearDepth = e_ClearDepth;
++    glViewportIndexedf = e_ViewportIndexedf; glClipControl = e_ClipControl; glReadPixels = e_ReadPixels;
++    glMultiDrawArrays = e_MultiDrawArrays; glMultiDrawElementsBaseVertex = e_MultiDrawElementsBaseVertex;
++    glCreateBuffers = e_CreateBuffers; glNamedBufferStorage = e_NamedBufferStorage;
++    glNamedBufferSubData = e_NamedBufferSubData; glInvalidateBufferData = e_InvalidateBufferData;
++    glMapNamedBufferRange = e_MapNamedBufferRange; glCreateVertexArrays = e_CreateVertexArrays;
++    glVertexArrayVertexBuffer = e_VertexArrayVertexBuffer; glVertexArrayElementBuffer = e_VertexArrayElementBuffer;
++    glEnableVertexArrayAttrib = e_EnableVertexArrayAttrib; glVertexArrayAttribFormat = e_VertexArrayAttribFormat;
++    glVertexArrayAttribIFormat = e_VertexArrayAttribIFormat; glVertexArrayAttribBinding = e_VertexArrayAttribBinding;
++    glCreateTextures = e_CreateTextures; glTextureStorage2D = e_TextureStorage2D;
++    glTextureSubImage2D = e_TextureSubImage2D; glTextureParameteri = e_TextureParameteri;
++    glBindTextureUnit = e_BindTextureUnit; glGetTextureImage = e_GetTextureImage;
++    glCreateSamplers = e_CreateSamplers; glSamplerParameterf = e_SamplerParameterf;
++    glBindFramebuffer = e_BindFramebuffer; glCreateFramebuffers = e_CreateFramebuffers;
++    glNamedFramebufferTexture = e_NamedFramebufferTexture; glBlitNamedFramebuffer = e_BlitNamedFramebuffer;
++    glCheckNamedFramebufferStatus = e_CheckNamedFramebufferStatus;
++    return ok;
++}
++
++// A desktop shader for ES: the version line, the precisions ES asks for, and,
++// without clip control, the depth from GL's -1..1.
++std::string gles_shader(GLenum type, const std::string& src) {
++    std::string s = "#version 320 es\n";
++    if (type == GL_FRAGMENT_SHADER) s += "#extension GL_EXT_blend_func_extended : require\n";
++    s += "precision highp float;\nprecision highp int;\nprecision highp sampler2D;\n";
++    s += src.substr(src.find('\n') + 1);
++    if (type == GL_VERTEX_SHADER && !es.glClipControl) {
++        size_t at = s.find("gl_Position = clip;");
++        if (at != std::string::npos) s.replace(at, 19, "gl_Position = vec4(clip.xy, 2.0 * clip.z - clip.w, clip.w);");
++    }
++    return s;
++}
+diff --git i/runtime/image.cpp w/runtime/image.cpp
+new file mode 100644
+index 0000000..ed8fefe
+--- /dev/null
++++ w/runtime/image.cpp
+@@ -0,0 +1,165 @@
++// wiikit runtime — the DATA partition read straight from a .wbfs or .iso, so
++// the disc need not be extracted (disc.cpp uses it when --image names one).
++//
++// EXTRACT_DIR then holds only the small system files and partition.txt, two
++// lines: where the partition's data starts on the disc, and its title key, both
++// in hex. The disc is cut into clusters of 0x8000 bytes: 0x400 of hashes, then
++// 0x7C00 of data, AES-128-CBC, its IV at 0x3D0 of the hashes (wiikit/disc.py).
++#include "disc.h"
++#include "rt.h"
++#include <algorithm>
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <vector>
++#ifndef _WIN32
++#define _fseeki64 fseeko
++#endif
++
++namespace {
++
++// AES-128 decryption, tables computed at the start (as wiikit/aes.py)
++uint8_t inv_s[256];
++uint32_t T[4][256], rk[44];
++
++uint8_t mul(uint8_t a, uint8_t b) {
++    uint8_t r = 0;
++    for (; b; b >>= 1) { if (b & 1) r ^= a; a = (uint8_t)(a << 1 ^ (a & 0x80 ? 0x1B : 0)); }
++    return r;
++}
++void aes_init(const uint8_t key[16]) {
++    uint8_t s[256];
++    for (int a = 0; a < 256; ++a) {
++        uint8_t inv = 0;
++        for (int b = 1; a && b < 256; ++b) if (mul((uint8_t)a, (uint8_t)b) == 1) { inv = (uint8_t)b; break; }
++        uint8_t x = inv, v = inv;
++        for (int k = 0; k < 4; ++k) { x = (uint8_t)(x << 1 | x >> 7); v ^= x; }
++        s[a] = v ^ 0x63;
++        inv_s[s[a]] = (uint8_t)a;
++    }
++    for (int i = 0; i < 256; ++i) {
++        uint8_t v = inv_s[i];
++        uint32_t t = (uint32_t)mul(v, 14) << 24 | (uint32_t)mul(v, 9) << 16 | (uint32_t)mul(v, 13) << 8 | mul(v, 11);
++        for (int k = 0; k < 4; ++k) T[k][i] = k ? (t >> (8 * k) | t << (32 - 8 * k)) : t;
++    }
++    uint32_t e[44];
++    for (int i = 0; i < 4; ++i)
++        e[i] = (uint32_t)key[4 * i] << 24 | (uint32_t)key[4 * i + 1] << 16 | (uint32_t)key[4 * i + 2] << 8 | key[4 * i + 3];
++    uint8_t rc = 1;
++    for (int i = 4; i < 44; ++i) {
++        uint32_t t = e[i - 1];
++        if (i % 4 == 0) {
++            t = t << 8 | t >> 24;
++            t = (uint32_t)s[t >> 24] << 24 | (uint32_t)s[t >> 16 & 255] << 16 | (uint32_t)s[t >> 8 & 255] << 8 | s[t & 255];
++            t ^= (uint32_t)rc << 24;
++            rc = mul(rc, 2);
++        }
++        e[i] = e[i - 4] ^ t;
++    }
++    for (int r = 0; r <= 10; ++r)                    // the equivalent inverse cipher's keys
++        for (int c = 0; c < 4; ++c) {
++            uint32_t w = e[4 * (10 - r) + c];
++            if (r && r < 10) w = T[0][s[w >> 24]] ^ T[1][s[w >> 16 & 255]] ^ T[2][s[w >> 8 & 255]] ^ T[3][s[w & 255]];
++            rk[4 * r + c] = w;
++        }
++}
++void aes_cbc(const uint8_t* iv, const uint8_t* in, uint8_t* out, size_t n) {
++    for (const uint8_t* prev = iv; n; n -= 16, prev = in, in += 16, out += 16) {
++        uint32_t a[4], b[4];
++        for (int i = 0; i < 4; ++i) { uint32_t v; std::memcpy(&v, in + 4 * i, 4); a[i] = __builtin_bswap32(v) ^ rk[i]; }
++        for (int r = 1; r < 10; ++r) {
++            for (int i = 0; i < 4; ++i)
++                b[i] = T[0][a[i] >> 24] ^ T[1][a[(i + 3) & 3] >> 16 & 255] ^ T[2][a[(i + 2) & 3] >> 8 & 255] ^
++                       T[3][a[(i + 1) & 3] & 255] ^ rk[4 * r + i];
++            std::memcpy(a, b, sizeof a);
++        }
++        for (int i = 0; i < 4; ++i) {
++            uint32_t v = ((uint32_t)inv_s[a[i] >> 24] << 24 | (uint32_t)inv_s[a[(i + 3) & 3] >> 16 & 255] << 16 |
++                          (uint32_t)inv_s[a[(i + 2) & 3] >> 8 & 255] << 8 | inv_s[a[(i + 1) & 3] & 255]) ^ rk[40 + i];
++            uint32_t p;
++            std::memcpy(&p, prev + 4 * i, 4);
++            v = __builtin_bswap32(v) ^ p;
++            std::memcpy(out + 4 * i, &v, 4);
++        }
++    }
++}
++
++std::mutex mx;
++FILE* img = nullptr;
++std::string img_path;
++uint64_t data_at = 0;                                // the partition's data, on the disc
++uint32_t sec = 0;                                    // WBFS sector size; 0: a plain .iso
++std::vector<uint16_t> wlba;
++
++void disc_bytes(uint64_t off, uint8_t* out, size_t n) {
++    while (n) {
++        size_t k = n;
++        uint64_t at = off;
++        bool stored = true;
++        if (sec) {
++            uint64_t s = off / sec, in = off % sec;
++            k = (size_t)std::min<uint64_t>(n, sec - in);
++            stored = s < wlba.size() && wlba[s];
++            if (stored) at = (uint64_t)wlba[s] * sec + in;
++        }
++        size_t got = 0;
++        if (stored && !_fseeki64(img, (int64_t)at, SEEK_SET)) got = std::fread(out, 1, k, img);
++        std::memset(out + got, 0, k - got);
++        off += k; out += k; n -= k;
++    }
++}
++
++constexpr size_t CLUSTER = 0x8000, HASHES = 0x400, PAYLOAD = 0x7C00, KEEP = 64;
++struct Slot { uint64_t idx = ~0ull; uint8_t data[PAYLOAD]; };
++std::vector<Slot> slots;                             // the last clusters read, by index
++
++}  // namespace
++
++void disc_set_image(const char* path) { img_path = path; }
++bool image_open_for(const std::string& root) {
++    if (img_path.empty()) return false;
++    img = std::fopen(img_path.c_str(), "rb");
++    if (!img) rt_die("%s: cannot open", img_path.c_str());
++    char hex[40] = {};
++    unsigned long long off = 0;
++    FILE* f = std::fopen((root + "/partition.txt").c_str(), "r");
++    if (!f || std::fscanf(f, "%llx %39s", &off, hex) != 2 || std::strlen(hex) != 32)
++        rt_die("%s/partition.txt: missing or not understood", root.c_str());
++    std::fclose(f);
++    data_at = off;
++    uint8_t key[16];
++    for (int i = 0; i < 16; ++i) { unsigned v = 0; std::sscanf(hex + 2 * i, "%2x", &v); key[i] = (uint8_t)v; }
++    aes_init(key);
++    uint8_t h[0x100] = {};
++    if (std::fread(h, 1, sizeof h, img) != sizeof h) rt_die("%s: too short", img_path.c_str());
++    if (!std::memcmp(h, "WBFS", 4)) {
++        sec = 1u << h[9];
++        std::vector<uint8_t> t((size_t)143432 * 2 / (sec / 0x8000) * 2);
++        _fseeki64(img, (1 << h[8]) + 0x100, SEEK_SET);
++        if (std::fread(t.data(), 1, t.size(), img) != t.size()) rt_die("%s: too short", img_path.c_str());
++        for (size_t i = 0; i < t.size(); i += 2) wlba.push_back((uint16_t)(t[i] << 8 | t[i + 1]));
++    }
++    slots.resize(KEEP);
++    uint8_t id[6];
++    disc_bytes(0, id, 6);
++    if (std::memcmp(id, disc_boot().data(), 6)) rt_die("%s: another game than %s was prepared from", img_path.c_str(), root.c_str());
++    rt_log("disc: read from %s", img_path.c_str());
++    return true;
++}
++
++void image_read(uint64_t off, uint8_t* out, size_t n) {
++    std::lock_guard<std::mutex> lk(mx);
++    static uint8_t raw[CLUSTER];
++    while (n) {
++        uint64_t idx = off / PAYLOAD;
++        size_t in = (size_t)(off % PAYLOAD), k = std::min(n, PAYLOAD - in);
++        Slot& s = slots[idx % KEEP];
++        if (s.idx != idx) {
++            disc_bytes(data_at + idx * CLUSTER, raw, CLUSTER);
++            aes_cbc(raw + 0x3D0, raw + HASHES, s.data, PAYLOAD);
++            s.idx = idx;
++        }
++        std::memcpy(out, s.data + in, k);
++        off += k; out += k; n -= k;
++    }
++}
+diff --git i/runtime/runtime.cmake w/runtime/runtime.cmake
+index 1f97bc4..79e29a4 100644
+--- i/runtime/runtime.cmake
++++ w/runtime/runtime.cmake
+@@ -10,14 +10,19 @@ set(_rt ${CMAKE_CURRENT_LIST_DIR})
+ add_library(wiikit_core OBJECT ${_rt}/core.cpp ${_rt}/mem.cpp ${_rt}/rso.cpp)
+ add_library(wiikit_stub OBJECT ${_rt}/services_stub.cpp)
+ add_library(wiikit_hw OBJECT ${_rt}/os.cpp ${_rt}/hw.cpp ${_rt}/gx.cpp ${_rt}/ios.cpp ${_rt}/sysconf.cpp
+-            ${_rt}/disc.cpp ${_rt}/boot.cpp ${_rt}/wpad.cpp ${_rt}/ax.cpp ${_rt}/audio.cpp
+-            ${_rt}/video.cpp ${_rt}/gxshader.cpp ${_rt}/gxtex.cpp)
++            ${_rt}/disc.cpp ${_rt}/image.cpp ${_rt}/boot.cpp ${_rt}/wpad.cpp ${_rt}/ax.cpp ${_rt}/audio.cpp
++            ${_rt}/video.cpp ${_rt}/gles.cpp ${_rt}/gxshader.cpp ${_rt}/gxtex.cpp)
+ find_package(SDL3 REQUIRED CONFIG)
+ target_link_libraries(wiikit_hw PUBLIC SDL3::SDL3)
+ foreach(t wiikit_core wiikit_stub wiikit_hw)
+   target_include_directories(${t} PUBLIC ${_rt})
+ endforeach()
+-add_executable(wiiboot ${_rt}/wiiboot.cpp)
++if(ANDROID)                              # SDL's activity loads the game as libmain.so
++  add_library(wiiboot SHARED ${_rt}/wiiboot.cpp)
++  set_target_properties(wiiboot PROPERTIES OUTPUT_NAME main)
++else()
++  add_executable(wiiboot ${_rt}/wiiboot.cpp)
++endif()
+ target_link_libraries(wiiboot wiikit_core wiikit_hw recomp)
+ if(WIN32)
+   target_link_libraries(wiiboot winmm)
+diff --git i/runtime/video.cpp w/runtime/video.cpp
+index 8fa3ddb..7b3185a 100644
+--- i/runtime/video.cpp
++++ w/runtime/video.cpp
+@@ -124,9 +124,10 @@ bool gl_load() {
+     bool ok = true;
+ #define WIIKIT_GL_LOAD(T, n)                                                   \
+     n = reinterpret_cast<T>(SDL_GL_GetProcAddress(#n));                        \
+-    if (!n) { rt_log("video: no %s", #n); ok = false; }
++    if (!n && !g_gles) { rt_log("video: no %s", #n); ok = false; }
+     WIIKIT_GL_FUNCS(WIIKIT_GL_LOAD)
+ #undef WIIKIT_GL_LOAD
++    if (g_gles) ok = gles_install();
+     return ok;
+ }
+ 
+@@ -139,7 +140,8 @@ Linking link_start(const std::string& vs, const std::string& fs) {
+     Linking l;
+     auto shader = [](GLenum type, const std::string& src) {
+         GLuint sh = glCreateShader(type);
+-        const char* c = src.c_str();
++        const std::string es = g_gles ? gles_shader(type, src) : std::string();
++        const char* c = g_gles ? es.c_str() : src.c_str();
+         glShaderSource(sh, 1, &c, nullptr);
+         glCompileShader(sh);
+         return sh;
+@@ -1699,9 +1701,14 @@ void video_retrace() {
+ // ---- the window --------------------------------------------------------------------------------
+ void video_run(const char* title) {
+     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
++#ifdef __ANDROID__
++    g_gles = true;
++#else
++    g_gles = std::getenv("WIIKIT_GLES") != nullptr;
++#endif
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, g_gles ? 3 : 4);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, g_gles ? 2 : 5);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, g_gles ? SDL_GL_CONTEXT_PROFILE_ES : SDL_GL_CONTEXT_PROFILE_CORE);
+     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+     bool debug = std::getenv("WIIKIT_GLDEBUG") != nullptr;
+     if (debug) SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
+@@ -1714,7 +1721,7 @@ void video_run(const char* title) {
+     win = SDL_CreateWindow(title, w0, h0, wflags);
+     if (!win) rt_die("video: SDL_CreateWindow: %s", SDL_GetError());
+     SDL_GLContext ctx = SDL_GL_CreateContext(win);
+-    if (!ctx) rt_die("video: no OpenGL 4.5 context: %s", SDL_GetError());
++    if (!ctx) rt_die("video: no OpenGL %s context: %s", g_gles ? "ES 3.2" : "4.5", SDL_GetError());
+     SDL_GL_MakeCurrent(win, ctx);
+     SDL_GL_SetSwapInterval(0);                   // VI paces the presents
+     if (!gl_load()) rt_die("video: OpenGL functions missing");
+diff --git i/runtime/wiiboot.cpp w/runtime/wiiboot.cpp
+index 245344a..1596705 100644
+--- i/runtime/wiiboot.cpp
++++ w/runtime/wiiboot.cpp
+@@ -34,6 +34,9 @@
+ #include "mem.h"
+ #include "rt.h"
+ #include "video.h"
++#ifdef __ANDROID__
++#include <SDL3/SDL_main.h>                   // main becomes SDL_main, which SDL's activity calls
++#endif
+ #include <algorithm>
+ #include <chrono>
+ #include <cstdlib>
+@@ -60,6 +63,7 @@ int main(int argc, char** argv) {
+     for (int i = 2; i < argc; ++i) {
+         if (!std::strcmp(argv[i], "--nand") && i + 1 < argc) nand = argv[++i];
+         else if (!std::strcmp(argv[i], "--fonts") && i + 1 < argc) fonts = argv[++i];
++        else if (!std::strcmp(argv[i], "--image") && i + 1 < argc) disc_set_image(argv[++i]);
+         else if (!std::strcmp(argv[i], "--symbols") && i + 1 < argc) rt_load_symbols(argv[++i]);
+         else if (!std::strcmp(argv[i], "--mmio-log")) g_mmio_log = true;
+         else if (!std::strcmp(argv[i], "--watch") && i + 1 < argc) watch = std::atoi(argv[++i]);

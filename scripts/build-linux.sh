@@ -28,6 +28,12 @@ git -C "$PORT" fetch -q origin
 git -C "$PORT" checkout -q "$PORT_REV"
 git -C "$PORT" submodule update -q --init --recursive
 
+# Our changes to the runtime: OpenGL ES (Android) and reading the disc image directly.
+PATCH="$ROOT/patches/wiikit-android-and-image.patch"
+if ! git -C "$PORT/wiikit" apply --reverse --check "$PATCH" 2>/dev/null; then
+    git -C "$PORT/wiikit" apply "$PATCH"
+fi
+
 # A private Python with the two helpers the tools want: pycryptodome makes
 # disc decryption fast (pure Python is ~0.5 MB/s), ninja runs the C++ build.
 if [ ! -x "$VENV/bin/python" ]; then
@@ -51,9 +57,9 @@ cp -n "$DOLPHIN"/GC/* build/fonts/
 
 if [ $# -ge 1 ]; then
     "$PY" -m wiikit.disc "$1" --info
-    "$PY" -m wiikit.disc "$1" --extract build/extract
+    "$PY" "$ROOT/tools/prepare_disc.py" "$1" build/extract   # 9 MB; the rest is read from the image while playing
 fi
-[ -f build/extract/sys/main.dol ] || { echo "No extracted disc: pass your .wbfs/.iso/.rvz path once."; exit 1; }
+[ -f build/extract/sys/main.dol ] || { echo "Not prepared yet: pass your .wbfs/.iso/.rvz path once."; exit 1; }
 
 # The North American executable matches the European one the port was made
 # on everywhere the port touches (see docs/na-vs-pal.md); report it anyway.

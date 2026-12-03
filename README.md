@@ -36,7 +36,7 @@ a gamepad acts as the Classic Controller.
     sudo pacman -S --needed python cmake clang sdl3 pkgconf
     git clone https://github.com/RegiRex/typhoon-fast
     cd typhoon-fast
-    scripts/build-linux.sh "/path/to/Last Story.wbfs"   # ~5 minutes, 5 GB extracted
+    scripts/build-linux.sh "/path/to/Last Story.wbfs"   # ~5 minutes; keep the .wbfs where it is, the game reads from it
     scripts/run-linux.sh
 
 Later rebuilds: `scripts/build-linux.sh` with no argument. Keys: a gamepad
