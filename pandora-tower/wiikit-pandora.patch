@@ -204,10 +204,28 @@ index 99351d5..fce3565 100644
 +}
  static inline void ps_set(PPCContext& c, int d, double a, double b) { c.f[d] = rs(a); c.ps1[d] = rs(b); }
 diff --git i/runtime/video.cpp w/runtime/video.cpp
-index 7b3185a..8e72eb9 100644
+index 7b3185a..383e813 100644
 --- i/runtime/video.cpp
 +++ w/runtime/video.cpp
-@@ -334,6 +334,25 @@ void efb_clear(int x, int y, int w, int h) {
+@@ -29,9 +29,17 @@
+ #include <filesystem>
+ #include <mutex>
+ #include <string>
++#include <thread>
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <vector>
++#if defined(__linux__) && !defined(__ANDROID__)
++#define WIIKIT_LINK_PROCESS 1
++#include <spawn.h>
++#include <sys/socket.h>
++#include <unistd.h>
++extern char** environ;
++#endif
+ 
+ #define WIIKIT_GL_DEFINE(T, n) T n = nullptr;
+ WIIKIT_GL_FUNCS(WIIKIT_GL_DEFINE)
+@@ -334,6 +342,25 @@ void efb_clear(int x, int y, int w, int h) {
  // before each EFB copy, and every WIIKIT_EFBDUMP_EVERY draws (debugging)
  long efb_dump_frame = std::getenv("WIIKIT_EFBDUMP") ? std::atol(std::getenv("WIIKIT_EFBDUMP")) : -1;
  long efb_dump_every = std::getenv("WIIKIT_EFBDUMP_EVERY") ? std::atol(std::getenv("WIIKIT_EFBDUMP_EVERY")) : 0;
@@ -233,7 +251,7 @@ index 7b3185a..8e72eb9 100644
  bool efb_dumping() { return (long)cnt.frames == efb_dump_frame; }
  void efb_dump(const char* tag) {
      static int k = 0;
-@@ -362,6 +381,7 @@ void efb_copy(uint32_t v) {
+@@ -362,6 +389,7 @@ void efb_copy(uint32_t v) {
                                 GL_COLOR_BUFFER_BIT, GL_NEAREST);
          last_xfb = dest;
          ++cnt.frames;
@@ -241,16 +259,159 @@ index 7b3185a..8e72eb9 100644
      } else {                                                     // to a texture
          bool half = v >> 9 & 1;
          int tw = half ? (w + 1) / 2 : w, th = half ? (h + 1) / 2 : h;
-@@ -417,6 +437,7 @@ struct Warm { std::string vs, fs; uint64_t hash; Linking l; bool started = false
+@@ -417,7 +445,126 @@ struct Warm { std::string vs, fs; uint64_t hash; Linking l; bool started = false
  std::unordered_map<std::string, Warm> warming;     // by source: listed, not linked yet
  std::deque<std::string> warm_order;                // sources to start, in the list's order
  std::unordered_set<uint64_t> listed;               // sources (source_hash) already in a list
 +std::deque<std::pair<std::string, uint64_t>> preload;   // in the cache: to load before a draw needs them
  int warm_running = 0, warm_total = 0, warm_done = 0;
++// WIIKIT_LINK_LATER=1: a 3D draw whose program is new uses the most similar one
++// there is until its own is linked in the background (a few frames), so the game
++// does not stop for it. Without a similar one, and for flat draws (full-screen
++// passes, menus), it waits: a wrong picture would flash.
++bool link_later = false;
++struct Later { std::string source; GLuint standin; };
++std::vector<std::pair<std::string, std::string>> known;   // key and source of the listed programs: stand-ins too
++std::unordered_map<std::string, Later> later;         // by key: draws using a stand-in so far
++// The links run in two processes of their own (this program with --link-worker),
++// and the renderer loads the results from the shader cache. Threads will not do:
++// with NVIDIA's driver a link on one holds up the drawing on another, even with
++// contexts that share nothing.
++struct LinkJob { std::string source, vs, fs; uint64_t hash; };
++std::mutex link_mx;
++std::condition_variable link_cv, linked_cv;
++std::deque<LinkJob> link_jobs;
++std::deque<LinkJob> linked_out;
++
++#ifdef WIIKIT_LINK_PROCESS
++bool send_all(int fd, const void* d, size_t n) {
++    for (auto p = (const char*)d; n;) {
++        ssize_t k = send(fd, p, n, MSG_NOSIGNAL);
++        if (k <= 0) return false;
++        p += k; n -= (size_t)k;
++    }
++    return true;
++}
++bool recv_all(int fd, void* d, size_t n) {
++    for (auto p = (char*)d; n;) {
++        ssize_t k = recv(fd, p, n, 0);
++        if (k <= 0) return false;
++        p += k; n -= (size_t)k;
++    }
++    return true;
++}
++struct LinkHead { uint64_t hash; uint32_t vs, fs; };
++
++// the thread that feeds one process
++void link_feed(int fd) {
++    for (bool up = true;;) {
++        LinkJob j;
++        {
++            std::unique_lock<std::mutex> lk(link_mx);
++            link_cv.wait(lk, [] { return !link_jobs.empty(); });
++            j = std::move(link_jobs.front());
++            link_jobs.pop_front();
++        }
++        LinkHead h{j.hash, (uint32_t)j.vs.size(), (uint32_t)j.fs.size()};
++        uint8_t done = 0;
++        if (up && !(up = send_all(fd, &h, sizeof h) && send_all(fd, j.vs.data(), j.vs.size()) &&
++                         send_all(fd, j.fs.data(), j.fs.size()) && recv_all(fd, &done, 1)))
++            rt_log("video: a link process is gone: its programs link when first drawn");
++        std::lock_guard<std::mutex> lk(link_mx);
++        linked_out.push_back(std::move(j));
++        linked_cv.notify_all();
++    }
++}
++#endif
++
++void link_queue(const std::string& source, const Warm& w, bool first) {
++    std::lock_guard<std::mutex> lk(link_mx);
++    LinkJob j{source, w.vs, w.fs, w.hash};
++    if (first) link_jobs.push_front(std::move(j)); else link_jobs.push_back(std::move(j));
++    link_cv.notify_one();
++}
++
++// takes back a job no thread has begun
++bool link_unqueue(const std::string& source) {
++    std::lock_guard<std::mutex> lk(link_mx);
++    for (auto j = link_jobs.begin(); j != link_jobs.end(); ++j)
++        if (j->source == source) { link_jobs.erase(j); return true; }
++    return false;
++}
++
++// loads what is ready: a few ms a turn, or all of it for a draw that waits
++void link_collect(bool all) {
++    auto t = Clock::now();
++    while (all || Clock::now() - t < std::chrono::milliseconds(2)) {
++        LinkJob d;
++        {
++            std::lock_guard<std::mutex> lk(link_mx);
++            if (linked_out.empty()) return;
++            d = std::move(linked_out.front());
++            linked_out.pop_front();
++        }
++        GLuint p = load_program(d.hash);
++        if (!p && (p = link(d.vs, d.fs))) save_program(p, d.hash);   // no result: here after all
++        warming.erase(d.source);
++        programs_by_source.emplace(std::move(d.source), p);
++        --warm_running;
++        ++warm_done;
++    }
++}
++
++bool link_workers_start() {
++#ifdef WIIKIT_LINK_PROCESS
++    int up = 0;
++    for (int k = 0; k < 2; ++k) {
++        int fd[2];
++        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fd)) break;
++        posix_spawn_file_actions_t fa;
++        posix_spawn_file_actions_init(&fa);
++        posix_spawn_file_actions_adddup2(&fa, fd[1], 0);           // its stdin
++        const char* argv[] = {"wiiboot", "--link-worker", opt.shader_cache.c_str(), nullptr};
++        pid_t pid;
++        int err = posix_spawn(&pid, "/proc/self/exe", &fa, nullptr, const_cast<char**>(argv), environ);
++        posix_spawn_file_actions_destroy(&fa);
++        close(fd[1]);
++        if (err) { close(fd[0]); break; }
++        std::thread(link_feed, fd[0]).detach();
++        ++up;
++    }
++    if (!up) rt_log("video: no link process: new programs link when first drawn");
++    return up > 0;
++#else
++    return false;
++#endif
++}
  Clock::time_point warm_t0;
  
-@@ -497,7 +518,10 @@ void warm_read(const std::string& path) {
+ std::string list_line(const GxShaderReg* r, int n) {
+@@ -432,7 +579,7 @@ std::string list_line(const GxShaderReg* r, int n) {
+ }
+ 
+ // the code a list line gives, on registers that are zero but for its own
+-bool list_source(const std::string& line, std::string& vs, std::string& fs) {
++bool list_source(const std::string& line, std::string& vs, std::string& fs, std::string* key = nullptr) {
+     static uint32_t lbp[0x100], lxf[0x1058];
+     std::memset(lbp, 0, sizeof lbp);
+     std::memset(lxf, 0, sizeof lxf);
+@@ -456,6 +603,7 @@ bool list_source(const std::string& line, std::string& vs, std::string& fs) {
+     }
+     if (!n) return false;
+     gx_shader_gen(lbp, lxf, vflags, vs, fs);
++    if (key) *key = gx_shader_key(lbp, lxf, vflags);
+     return true;
+ }
+ 
+@@ -493,11 +641,16 @@ void warm_read(const std::string& path) {
+         if (line.empty() || line[0] == '#') continue;
+         ++lines;
+         Warm w;
+-        if (!list_source(line, w.vs, w.fs)) { ++bad; continue; }
++        std::string key;
++        if (!list_source(line, w.vs, w.fs, &key)) { ++bad; continue; }
          std::string source = w.vs + '\0' + w.fs;
++        known.emplace_back(std::move(key), source);
          w.hash = source_hash(source);
          if (!listed.insert(w.hash).second) continue;              // in a list already
 -        if (std::filesystem::exists(cache_path(w.hash))) continue;  // the cache has it
@@ -261,7 +422,17 @@ index 7b3185a..8e72eb9 100644
          warm_order.push_back(source);
          warming.emplace(std::move(source), std::move(w));
          ++queued;
-@@ -531,6 +555,15 @@ void warm_start() {
+@@ -511,6 +664,9 @@ void warm_start() {
+     for (const std::string& path : opt.shader_lists) warm_read(path);
+     if (!opt.shader_list.empty()) warm_read(opt.shader_list);
+     warm_total = (int)warming.size();
++    const char* ll = std::getenv("WIIKIT_LINK_LATER");
++    link_later = ll && *ll == '1' && !g_gles && link_workers_start();
++    if (link_later) { warm_t0 = Clock::now(); return; }
+     if (!warm_total) return;
+     bool parallel = SDL_GL_ExtensionSupported("GL_KHR_parallel_shader_compile") ||
+                     SDL_GL_ExtensionSupported("GL_ARB_parallel_shader_compile");
+@@ -531,19 +687,30 @@ void warm_start() {
  
  // once per turn of the renderer's loop: start a few, finish the ready ones
  void warm_poll() {
@@ -275,9 +446,138 @@ index 7b3185a..8e72eb9 100644
 +        }
 +    }
      if (!warm_total) return;
++    if (link_later) link_collect(false);
      constexpr int RUNNING = 16, STARTS = 4;
      for (int k = 0; k < STARTS && warm_running < RUNNING && !warm_order.empty();) {
-@@ -593,6 +626,7 @@ GLuint program_for(uint8_t vflags) {
+         std::string source = std::move(warm_order.front());
+         warm_order.pop_front();
+         auto w = warming.find(source);
+-        if (w == warming.end()) continue;                       // a draw took it
+-        w->second.l = link_start(w->second.vs, w->second.fs);
++        if (w == warming.end() || w->second.started) continue;  // a draw took or started it
++        if (link_later) link_queue(w->first, w->second, false);
++        else w->second.l = link_start(w->second.vs, w->second.fs);
+         w->second.started = true;
+         ++warm_running;
+         ++k;
+     }
+-    for (auto w = warming.begin(); w != warming.end();) {
++    for (auto w = warming.begin(); !link_later && w != warming.end();) {
+         if (!w->second.started) { ++w; continue; }
+         GLint done = 0;
+         glGetProgramiv(w->second.l.p, GL_COMPLETION_STATUS_KHR, &done);
+@@ -556,17 +723,54 @@ void warm_poll() {
+         w = warming.erase(w);
+     }
+     if (warming.empty()) {
+-        rt_log("video: shader list: %d of %d programs linked in the background in %.1f s", warm_done, warm_total,
++        rt_log("video: %d of %d programs linked in the background in %.1f s", warm_done, warm_total,
+                std::chrono::duration<double>(Clock::now() - warm_t0).count());
+-        warm_total = 0;
++        warm_total = warm_done = 0;
+     }
+ }
+ 
+ // ---- draws --------------------------------------------------------------------------------------
++// the program whose registers differ in the fewest of the key's (8-byte) entries;
++// 0 if none is close
++GLuint standin(const std::string& key) {
++    size_t n = key.size() / 8, best = n / 3 + 1;
++    GLuint p = 0;
++    auto near = [&](const std::string& k) {
++        if (k.size() != key.size()) return false;
++        size_t d = 0;
++        for (size_t i = 0; i < n && d < best; ++i) d += std::memcmp(&k[8 * i], &key[8 * i], 8) != 0;
++        if (d >= best) return false;
++        best = d;
++        return true;
++    };
++    for (auto& [k, prog] : programs) {
++        size_t was = best;
++        if (prog && near(k)) p = prog; else best = was;
++    }
++    for (auto& [k, source] : known) {
++        size_t was = best;
++        if (!near(k)) continue;
++        auto it = programs_by_source.find(source);
++        if (it != programs_by_source.end() && it->second) p = it->second; else best = was;
++    }
++    return p;
++}
++
+ GLuint program_for(uint8_t vflags) {
+     std::string key = gx_shader_key(bp, xf, vflags);
+     auto it = programs.find(key);
+     if (it != programs.end()) return it->second;
++    bool wait = !link_later || xf[0x1026] != 0;                    // flat draws wait
++    if (auto l = later.find(key); l != later.end()) {
++        if (auto done = programs_by_source.find(l->second.source); done != programs_by_source.end()) {
++            GLuint p = done->second;
++            later.erase(l);
++            programs.emplace(std::move(key), p);
++            ++cnt.programs;
++            return p;
++        }
++        if (!wait) return l->second.standin;
++    }
+     std::string vs, fs;
+     gx_shader_gen(bp, xf, vflags, vs, fs);
+     std::string source = vs + '\0' + fs;
+@@ -580,12 +784,48 @@ GLuint program_for(uint8_t vflags) {
+     auto t0 = Clock::now();
+     GLuint p = 0;
+     const char* how = "linked";
+-    if (auto w = warming.find(source); w != warming.end()) {
++    GLuint sub = wait ? 0 : standin(key);
++    if (!sub) wait = true;
++    if (!wait) {
++        auto w = warming.find(source);
++        if (w == warming.end() && (p = load_program(hash))) {
++            ++cnt.cached;
++        } else {
++            if (w == warming.end()) {
++                if (!warm_total++) warm_t0 = t0;
++                Warm n;
++                n.vs = vs; n.fs = fs; n.hash = hash;
++                w = warming.emplace(source, std::move(n)).first;
++            }
++            if (!w->second.started) {
++                link_queue(w->first, w->second, true);
++                w->second.started = true;
++                ++warm_running;
++                ++cnt.linked;
++            }
++            list_add(vflags, source, hash);
++            later.emplace(std::move(key), Later{std::move(source), sub});
++            link_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
++            return sub;
++        }
++    } else if (auto w = warming.find(source); w != warming.end()) {
+         // in the shader list, not linked yet: the draw waits for the rest
+-        if (w->second.started) { p = link_finish(w->second.l, vs, fs); how = "waited for (listed)"; --warm_running; }
+-        else p = link(vs, fs);
+-        warming.erase(w);
+-        if (p) { ++cnt.linked; save_program(p, hash); }
++        bool started = w->second.started;
++        if (started && link_later && !link_unqueue(source)) {       // a thread has it: wait for that
++            how = "waited for";
++            for (;;) {
++                link_collect(true);
++                if (auto d = programs_by_source.find(source); d != programs_by_source.end()) { p = d->second; break; }
++                std::unique_lock<std::mutex> lk(link_mx);
++                linked_cv.wait(lk, [] { return !linked_out.empty(); });
++            }
++        } else {
++            if (started) --warm_running;
++            if (started && !link_later) { p = link_finish(w->second.l, vs, fs); how = "waited for (listed)"; }
++            else p = link(vs, fs);
++            warming.erase(w);
++            if (p) { ++cnt.linked; save_program(p, hash); }
++        }
+     } else if ((p = load_program(hash))) {
+         ++cnt.cached;
+     } else if ((p = link(vs, fs))) {
+@@ -593,6 +833,7 @@ GLuint program_for(uint8_t vflags) {
          save_program(p, hash);
      }
      double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -285,7 +585,41 @@ index 7b3185a..8e72eb9 100644
      if (tell && ms >= 20) rt_log("video: program %llu %s in %.1f ms", (unsigned long long)cnt.programs, how, ms);
      list_add(vflags, source, hash);
      programs_by_source.emplace(std::move(source), p);
-@@ -1830,6 +1864,7 @@ void video_run(const char* title) {
+@@ -1698,6 +1939,33 @@ void video_retrace() {
+     if (wake) SDL_SignalSemaphore(wake);
+ }
+ 
++// wiiboot --link-worker CACHE_DIR: links what arrives on stdin, until that closes
++int video_link_worker(const char* cache) {
++#ifdef WIIKIT_LINK_PROCESS
++    opt.shader_cache = cache;
++    if (!SDL_Init(SDL_INIT_VIDEO)) return 1;
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
++    SDL_Window* w = SDL_CreateWindow("", 16, 16, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);   // never shown
++    SDL_GLContext ctx = w ? SDL_GL_CreateContext(w) : nullptr;
++    if (!ctx || !SDL_GL_MakeCurrent(w, ctx) || !gl_load()) return 1;
++    LinkHead h;
++    while (recv_all(0, &h, sizeof h)) {
++        std::string vs(h.vs, 0), fs(h.fs, 0);
++        if (!recv_all(0, vs.data(), h.vs) || !recv_all(0, fs.data(), h.fs)) break;
++        GLuint p = link(vs, fs);
++        if (p) {
++            save_program(p, h.hash);
++            glDeleteProgram(p);
++        }
++        uint8_t done = 1;
++        if (!send_all(0, &done, 1)) break;
++    }
++#endif
++    std::_Exit(0);
++}
++
+ // ---- the window --------------------------------------------------------------------------------
+ void video_run(const char* title) {
+     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
+@@ -1830,6 +2098,7 @@ void video_run(const char* title) {
              if (c.readback) { if (c.copy) copy_readback(c.copy); else efb_readback(); busy = true; continue; }
              auto te = Clock::now();
              exec(c.data);
@@ -293,3 +627,24 @@ index 7b3185a..8e72eb9 100644
              if (g_vperf_on) g_vperf.draw += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - te).count();
              {
                  std::lock_guard<std::mutex> lk(qmx);
+diff --git i/runtime/video.h w/runtime/video.h
+index 3853216..c57f750 100644
+--- i/runtime/video.h
++++ w/runtime/video.h
+@@ -125,3 +125,4 @@ void write_png(const std::string& path, int w, int h, const uint8_t* rgba);   //
+ // Runs the window and the renderer on the calling thread (the process's main
+ // thread) until the window is closed; the game runs on its own threads.
+ void video_run(const char* title);
++int video_link_worker(const char* cache);      // main() of a process that links programs for another
+diff --git i/runtime/wiiboot.cpp w/runtime/wiiboot.cpp
+index 1596705..3e2d071 100644
+--- i/runtime/wiiboot.cpp
++++ w/runtime/wiiboot.cpp
+@@ -45,6 +45,7 @@
+ #include <thread>
+ 
+ int main(int argc, char** argv) {
++    if (argc == 3 && !std::strcmp(argv[1], "--link-worker")) return video_link_worker(argv[2]);
+     if (argc < 2) {
+         std::fprintf(stderr, "usage: wiiboot EXTRACT_DIR [--nand DIR] [--fonts DIR] [--symbols symbols.tsv] "
+                              "[--mmio-log] [--watch SECONDS]\n"

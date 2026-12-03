@@ -22,6 +22,12 @@ shaders are made; `shaderlist.txt` has the ones met so far.
     cause inside the game is not known. `WIIKIT_DISC_SPEED` (MB/s, default 8).
   - Frame drops in play: settings the Wii's graphics chip was not using still made
     a new shader each time. 4143 listed shaders were 554 different ones.
+  - Pauses when something new appears: new shaders are linked in two helper
+    processes, and the most similar shader stands in until they are ready. Threads
+    did not help, because NVIDIA's driver holds up drawing while another thread
+    links. `WIIKIT_LINK_LATER=0` turns it off. Same 85 s run with a fifth of the
+    known shaders withheld, once each: 4.4 s lost to late frames before, 3.4 s
+    after (about 1.8 s of both is loading).
 
 Not used: RecompPort/pandora-tower-pc. Its repo holds only a README, and the
 source comes in release archives. The README says MIT, but there is no licence

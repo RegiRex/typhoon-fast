@@ -42,6 +42,8 @@ void install() {
     // Disc reads take a real drive's time (MB/s): with instant reads the game
     // crashes entering the first tower. An explicit setting wins.
     if (!std::getenv("WIIKIT_DISC_SPEED")) setenv("WIIKIT_DISC_SPEED", "8", 1);
+    // New shaders link in the background instead of holding up the game (video.cpp).
+    if (!std::getenv("WIIKIT_LINK_LATER")) setenv("WIIKIT_LINK_LATER", "1", 1);
 }
 RtGameLayer layer("Pandora's Tower", install);
 }  // namespace
