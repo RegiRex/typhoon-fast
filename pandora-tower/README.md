@@ -17,6 +17,16 @@ frames with the old list and no preparing, none with the new list and preparing.
 The list is not complete: the Wii has no finished list of shaders, so it holds the
 ones met so far, and a story scene can still bring new ones.
 
+**120 pictures a second:** `pandora-tower/run.sh --smooth --fullscreen`. The game still
+runs at 60; the renderer keeps each frame's drawing commands and draws them again
+with everything halfway between the last frame and this one. Costs 3 to 6 ms of
+processor time a frame and 8 ms more delay between a button and the picture.
+When there is no time for it, the game's own frames come first. Measured without a
+screen at 1080p, 2026-12-03: 118 to 120 pictures a second in a tower. Checked over all
+the areas: a frame replayed as it was gives the same picture back. Particles, fades
+and things that just appeared are not put in between. Not yet judged by eye on a screen.
+`WIIKIT_SMOOTH_CHECK=N` does the check every N frames.
+
 **The shader tour** finds them with no one playing. The game's own script commands
 load each of its 25 areas and put the hero at points all over them. `tour_points.py`
 makes the stops from the disc (its output is game data: do not commit it). Then set
@@ -44,6 +54,11 @@ are written to `shaderlist.txt` next to the folder the game runs in.
     links. `WIIKIT_LINK_LATER=0` turns it off. Same 85 s run with a fifth of the
     known shaders withheld, once each: 4.4 s lost to late frames before, 3.4 s
     after (about 1.8 s of both is loading).
+
+  - Stutter at a steady 60 fps: the renderer showed a picture at the retrace, but the
+    game says which one just after it. About 5 pictures a second were shown twice and the
+    next skipped. Now it waits for that (3 ms at most): none in the same run.
+    `WIIKIT_NO_FLIP_WAIT=1` turns it off.
 
 Not used: RecompPort/pandora-tower-pc. Its repo holds only a README, and the
 source comes in release archives. The README says MIT, but there is no licence

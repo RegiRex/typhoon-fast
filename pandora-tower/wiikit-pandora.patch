@@ -295,7 +295,7 @@ index daf73d5..ea45e45 100644
  
  // ---- audio (ax.cpp, audio.cpp) --------------------------------------------------------
 diff --git i/runtime/video.cpp w/runtime/video.cpp
-index 7b3185a..5ae8e8e 100644
+index 7b3185a..2307206 100644
 --- i/runtime/video.cpp
 +++ w/runtime/video.cpp
 @@ -29,9 +29,17 @@
@@ -316,10 +316,53 @@ index 7b3185a..5ae8e8e 100644
  
  #define WIIKIT_GL_DEFINE(T, n) T n = nullptr;
  WIIKIT_GL_FUNCS(WIIKIT_GL_DEFINE)
-@@ -334,6 +342,25 @@ void efb_clear(int x, int y, int w, int h) {
+@@ -55,6 +63,17 @@ std::vector<std::vector<uint8_t>> spare;           // record buffers to reuse (u
+ int q_frames = 0;
+ SDL_Semaphore* wake = nullptr;
+ std::atomic<uint32_t> xfb_addr{0}, retraces{0}, vi_lines{480};
++// The game writes the next picture's address in the retrace's interrupt: just after
++// the retrace. Presenting waits for that (flipped), or the picture shown is at random
++// the new one or the old one again, and the next one is skipped.
++std::atomic<uint32_t> xfb_writes{0}, retrace_writes{0};
++std::atomic<int64_t> retrace_at{0};
++const bool flip_wait = !std::getenv("WIIKIT_NO_FLIP_WAIT");
++bool flipped() {
++    return !flip_wait || xfb_writes.load() != retrace_writes.load() ||
++           std::chrono::steady_clock::now().time_since_epoch().count() - retrace_at.load() > 3000000;
++}
++uint64_t same_shown = 0;                              // retraces that showed the last frame again
+ // an EFB read-back asked for by the CPU (video_efb_read), done in the queue's order
+ std::mutex rb_mx;
+ std::condition_variable rb_cv;
+@@ -334,6 +353,50 @@ void efb_clear(int x, int y, int w, int h) {
  // before each EFB copy, and every WIIKIT_EFBDUMP_EVERY draws (debugging)
  long efb_dump_frame = std::getenv("WIIKIT_EFBDUMP") ? std::atol(std::getenv("WIIKIT_EFBDUMP")) : -1;
  long efb_dump_every = std::getenv("WIIKIT_EFBDUMP_EVERY") ? std::atol(std::getenv("WIIKIT_EFBDUMP_EVERY")) : 0;
++// ---- frames in between (--smooth) --------------------------------------------------------------
++// Each frame's record is kept, and drawn a second time with every object halfway
++// between where the last frame had it and where this one has it.
++struct XfSnap { uint32_t m[0x100], n[0x60], p[0x100], proj[7]; };   // matrices: position and texture, normal, post; projection
++struct DrawInfo { uint64_t key; int snap, match; const uint8_t* pieces; uint32_t npieces, n; float eye[3]; bool flat; };
++struct GxState { uint32_t bp[0x100], xf[0x1058]; int32_t reg[4][4], konst[4][4]; uint64_t map[8]; };
++struct Kept {
++    std::vector<std::vector<uint8_t>> chunks;
++    std::vector<DrawInfo> draws;
++    std::vector<XfSnap> snaps;
++    GxState start;
++} now_frame, last_frame;
++struct Mid { Tex t; uint64_t serial = 0; };
++std::unordered_map<uint32_t, Mid> mids;                // the in-between picture that goes before each XFB's
++std::unordered_map<uint32_t, Tex> mid_copies;          // the replay's own EFB copies
++std::unordered_set<uint32_t> mid_written;              // ... made in this replay
++std::unordered_map<uint32_t, uint64_t> xfb_serial;     // the frame each XFB holds
++uint64_t shown_serial = 0;
++bool replaying = false, frame_ending = false, snap_old = true;
++float between = 0.5f;                                  // 0: the last frame, 1: this one
++size_t replay_at = 0;                                  // the draw the replay is at
++void tick();
++uint64_t sm_same = 0, sm_none = 0, sm_over = 0, sm_pics = 0, sm_late = 0, sm_skip = 0;          // ... pictures shown, those over 12.5 ms after the one before, frames without one in between
++uint64_t sm_t[5];                                       // WIIKIT_PERF: keeping, matching, mixing, the replay, frames
++
 +uint64_t frame_exec_ns = 0;                           // the renderer, executing records
 +// WIIKIT_PERF=1: each frame that comes late (a 30 fps game's is 33 ms), and
 +// how much of it the renderer spent getting programs and executing records.
@@ -342,15 +385,35 @@ index 7b3185a..5ae8e8e 100644
  bool efb_dumping() { return (long)cnt.frames == efb_dump_frame; }
  void efb_dump(const char* tag) {
      static int k = 0;
-@@ -362,6 +389,7 @@ void efb_copy(uint32_t v) {
+@@ -355,18 +418,23 @@ void efb_copy(uint32_t v) {
+         efb_dump(tag);
+     }
+     if (v >> 14 & 1) {                                           // to the XFB
+-        Tex& t = xfbs[dest];
++        Tex& t = replaying ? mids[dest].t : xfbs[dest];
+         ensure_tex(t, w * S, h * S, 1);
+         glNamedFramebufferTexture(copy_fbo, GL_COLOR_ATTACHMENT0, t.name, 0);
+         glBlitNamedFramebuffer(efb_fbo, copy_fbo, x * S, y * S, (x + w) * S, (y + h) * S, 0, 0, w * S, h * S,
                                 GL_COLOR_BUFFER_BIT, GL_NEAREST);
-         last_xfb = dest;
-         ++cnt.frames;
-+        late_frame();
+-        last_xfb = dest;
+-        ++cnt.frames;
++        if (!replaying) {
++            last_xfb = dest;
++            ++cnt.frames;
++            xfb_serial[dest] = cnt.frames;
++            late_frame();
++        }
      } else {                                                     // to a texture
          bool half = v >> 9 & 1;
          int tw = half ? (w + 1) / 2 : w, th = half ? (h + 1) / 2 : h;
-@@ -417,7 +445,129 @@ struct Warm { std::string vs, fs; uint64_t hash; Linking l; bool started = false
+         uint32_t tpf = v >> 3 & 15, fmt = tpf / 2 + (tpf & 1) * 8;
+-        Tex& t = efb_copies[dest];
++        Tex& t = replaying ? mid_copies[dest] : efb_copies[dest];
++        if (replaying) mid_written.insert(dest);
+         ensure_tex(t, tw * S, th * S, 1);
+         glNamedFramebufferTexture(copy_fbo, GL_COLOR_ATTACHMENT0, t.name, 0);
+         glBindFramebuffer(GL_FRAMEBUFFER, copy_fbo);
+@@ -417,7 +485,129 @@ struct Warm { std::string vs, fs; uint64_t hash; Linking l; bool started = false
  std::unordered_map<std::string, Warm> warming;     // by source: listed, not linked yet
  std::deque<std::string> warm_order;                // sources to start, in the list's order
  std::unordered_set<uint64_t> listed;               // sources (source_hash) already in a list
@@ -480,7 +543,7 @@ index 7b3185a..5ae8e8e 100644
  Clock::time_point warm_t0;
  
  std::string list_line(const GxShaderReg* r, int n) {
-@@ -432,7 +582,7 @@ std::string list_line(const GxShaderReg* r, int n) {
+@@ -432,7 +622,7 @@ std::string list_line(const GxShaderReg* r, int n) {
  }
  
  // the code a list line gives, on registers that are zero but for its own
@@ -489,7 +552,7 @@ index 7b3185a..5ae8e8e 100644
      static uint32_t lbp[0x100], lxf[0x1058];
      std::memset(lbp, 0, sizeof lbp);
      std::memset(lxf, 0, sizeof lxf);
-@@ -456,6 +606,7 @@ bool list_source(const std::string& line, std::string& vs, std::string& fs) {
+@@ -456,6 +646,7 @@ bool list_source(const std::string& line, std::string& vs, std::string& fs) {
      }
      if (!n) return false;
      gx_shader_gen(lbp, lxf, vflags, vs, fs);
@@ -497,7 +560,7 @@ index 7b3185a..5ae8e8e 100644
      return true;
  }
  
-@@ -493,11 +644,16 @@ void warm_read(const std::string& path) {
+@@ -493,11 +684,16 @@ void warm_read(const std::string& path) {
          if (line.empty() || line[0] == '#') continue;
          ++lines;
          Warm w;
@@ -516,7 +579,7 @@ index 7b3185a..5ae8e8e 100644
          warm_order.push_back(source);
          warming.emplace(std::move(source), std::move(w));
          ++queued;
-@@ -511,6 +667,9 @@ void warm_start() {
+@@ -511,6 +707,9 @@ void warm_start() {
      for (const std::string& path : opt.shader_lists) warm_read(path);
      if (!opt.shader_list.empty()) warm_read(opt.shader_list);
      warm_total = (int)warming.size();
@@ -526,7 +589,7 @@ index 7b3185a..5ae8e8e 100644
      if (!warm_total) return;
      bool parallel = SDL_GL_ExtensionSupported("GL_KHR_parallel_shader_compile") ||
                      SDL_GL_ExtensionSupported("GL_ARB_parallel_shader_compile");
-@@ -531,19 +690,30 @@ void warm_start() {
+@@ -531,19 +730,30 @@ void warm_start() {
  
  // once per turn of the renderer's loop: start a few, finish the ready ones
  void warm_poll() {
@@ -561,7 +624,7 @@ index 7b3185a..5ae8e8e 100644
          if (!w->second.started) { ++w; continue; }
          GLint done = 0;
          glGetProgramiv(w->second.l.p, GL_COMPLETION_STATUS_KHR, &done);
-@@ -556,17 +726,123 @@ void warm_poll() {
+@@ -556,17 +766,123 @@ void warm_poll() {
          w = warming.erase(w);
      }
      if (warming.empty()) {
@@ -687,7 +750,7 @@ index 7b3185a..5ae8e8e 100644
      std::string vs, fs;
      gx_shader_gen(bp, xf, vflags, vs, fs);
      std::string source = vs + '\0' + fs;
-@@ -580,12 +856,48 @@ GLuint program_for(uint8_t vflags) {
+@@ -580,12 +896,48 @@ GLuint program_for(uint8_t vflags) {
      auto t0 = Clock::now();
      GLuint p = 0;
      const char* how = "linked";
@@ -741,7 +804,7 @@ index 7b3185a..5ae8e8e 100644
      } else if ((p = load_program(hash))) {
          ++cnt.cached;
      } else if ((p = link(vs, fs))) {
-@@ -593,6 +905,7 @@ GLuint program_for(uint8_t vflags) {
+@@ -593,6 +945,7 @@ GLuint program_for(uint8_t vflags) {
          save_program(p, hash);
      }
      double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -749,7 +812,454 @@ index 7b3185a..5ae8e8e 100644
      if (tell && ms >= 20) rt_log("video: program %llu %s in %.1f ms", (unsigned long long)cnt.programs, how, ms);
      list_add(vflags, source, hash);
      programs_by_source.emplace(std::move(source), p);
-@@ -1698,6 +2011,33 @@ void video_retrace() {
+@@ -690,8 +1043,10 @@ void bind_textures() {
+         if (!(used >> m & 1)) continue;
+         GLuint name = 0;
+         if (map_src[m] >> 32) {
+-            auto it = efb_copies.find((uint32_t)map_src[m]);
+-            if (it != efb_copies.end()) name = it->second.name;
++            uint32_t from = (uint32_t)map_src[m];
++            auto& in = replaying && mid_written.count(from) ? mid_copies : efb_copies;
++            auto it = in.find(from);
++            if (it != in.end()) name = it->second.name;
+         } else {
+             auto it = texs.find((uint32_t)map_src[m]);
+             if (it != texs.end()) name = it->second.name;
+@@ -729,7 +1084,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+     if (tri && cull == 3) return;
+     GLuint prog = program_for(vflags);
+     if (!prog) return;
+-    ++cnt.draws;
++    if (!replaying) ++cnt.draws;
+     glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
+     glUseProgram(prog);
+ 
+@@ -916,6 +1271,171 @@ void copy_readback(uint32_t addr) {
+     rb_cv.notify_all();
+ }
+ 
++uint64_t mix(uint64_t h, uint64_t v) { return (h ^ v) * 0x9E3779B97F4A7C15ull ^ (h >> 29); }
++
++// Notes a draw as this frame has it: what it is (to know it again in the next
++// frame) and where (the matrices, the first vertex seen from the camera).
++void keep_draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces) {
++    Kept& f = now_frame;
++    if (snap_old || f.snaps.empty()) {
++        XfSnap& s = f.snaps.emplace_back();
++        std::memcpy(s.m, xf, sizeof s.m);
++        std::memcpy(s.n, xf + 0x400, sizeof s.n);
++        std::memcpy(s.p, xf + 0x500, sizeof s.p);
++        std::memcpy(s.proj, xf + 0x1020, sizeof s.proj);
++        snap_old = false;
++    }
++    DrawInfo d{};
++    d.snap = (int)f.snaps.size() - 1;
++    d.match = -1;
++    d.pieces = pieces;
++    d.npieces = npieces;
++    const uint8_t* p = pieces;
++    for (uint32_t i = 0, k; i < npieces; ++i) {
++        std::memcpy(&k, p, 4);
++        d.n += k;
++        p += 4 + (size_t)k * sizeof(GVtx);
++    }
++    d.flat = xf[0x1026] != 0;
++    uint64_t h = mix(mix(prim | vflags << 8 | (uint64_t)d.flat << 16, npieces), d.n);
++    h = mix(mix(h, bp[0x41]), bp[0x00]);
++    uint32_t used = used_maps();
++    for (int m = 0; m < 8; ++m) if (used >> m & 1) h = mix(h, map_src[m]);
++    d.key = h;
++    if (d.n) {
++        GVtx v;
++        std::memcpy(&v, pieces + 4, sizeof v);
++        uint32_t a = v.mtx[0] * 4u;
++        for (int r = 0; r < 3 && a + 12 <= 0x100; ++r)
++            d.eye[r] = fx(a + r * 4) * v.pos[0] + fx(a + r * 4 + 1) * v.pos[1] + fx(a + r * 4 + 2) * v.pos[2] + fx(a + r * 4 + 3);
++    }
++    f.draws.push_back(d);
++}
++
++// Finds each draw of this frame in the last one: the same thing, the nearest of
++// its kind. False when there is nothing to put in between: a cut to another
++// view, or a picture that stands still.
++bool match_draws() {
++    std::unordered_map<uint64_t, std::vector<int>> old;
++    for (size_t i = 0; i < last_frame.draws.size(); ++i) old[last_frame.draws[i].key].push_back((int)i);
++    uint64_t found = 0, all = 0;
++    bool moves = false;
++    for (DrawInfo& d : now_frame.draws) {
++        if (!d.flat) all += d.n;
++        auto it = old.find(d.key);
++        if (it == old.end()) continue;
++        float best = 1e30f;
++        size_t at = 0;
++        for (size_t k = 0; k < it->second.size(); ++k) {
++            if (it->second[k] < 0) continue;
++            const float* e = last_frame.draws[(size_t)it->second[k]].eye;
++            float x = e[0] - d.eye[0], y = e[1] - d.eye[1], z = e[2] - d.eye[2], far = x * x + y * y + z * z;
++            if (far < best) { best = far; at = k; }
++        }
++        float room = d.flat ? 40.0f : 0.25f * std::sqrt(d.eye[0] * d.eye[0] + d.eye[1] * d.eye[1] + d.eye[2] * d.eye[2]);
++        if (best > room * room) continue;
++        d.match = it->second[at];
++        it->second[at] = -1;
++        if (!d.flat) found += d.n;
++        const DrawInfo& o = last_frame.draws[(size_t)d.match];
++        if (best > 1e-10f || std::memcmp(&now_frame.snaps[(size_t)d.snap], &last_frame.snaps[(size_t)o.snap], sizeof(XfSnap))) moves = true;
++    }
++    return moves && found * 2 > all;
++}
++
++// n words from a (the last frame's) towards x (this one's). limit: values further
++// apart than that are left as they are (a scrolling texture that starts over).
++void mix_floats(uint32_t* x, const uint32_t* a, int n, float limit) {
++    for (int i = 0; i < n; ++i) {
++        if (x[i] == a[i]) continue;
++        float f, g;
++        std::memcpy(&f, &a[i], 4);
++        std::memcpy(&g, &x[i], 4);
++        if (!std::isfinite(f) || !std::isfinite(g) || std::fabs(f - g) > limit) continue;
++        f += (g - f) * between;
++        std::memcpy(&x[i], &f, 4);
++    }
++}
++
++void draw_between(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces) {
++    const DrawInfo* d = replay_at < now_frame.draws.size() ? &now_frame.draws[replay_at++] : nullptr;
++    if (!d || d->match < 0) { draw(prim, vflags, pieces, npieces); return; }
++    const DrawInfo& o = last_frame.draws[(size_t)d->match];
++    const XfSnap &a = last_frame.snaps[(size_t)o.snap], &b = now_frame.snaps[(size_t)d->snap];
++    // only what differs is mixed and sent again: the position matrices, as a rule
++    bool dm = std::memcmp(a.m, b.m, sizeof a.m), dn = std::memcmp(a.n, b.n, sizeof a.n), dp = std::memcmp(a.p, b.p, sizeof a.p),
++         dj = std::memcmp(a.proj, b.proj, 24);
++    auto dirty = [&] {
++        auto add = [](uint32_t lo, uint32_t hi) { xf_lo = std::min(xf_lo, lo); xf_hi = std::max(xf_hi, hi); };
++        if (dm) add(0, 0x100);
++        if (dn) add(0x400, 0x460);
++        if (dp) add(0x500, 0x600);
++        if (dj) add(0x1020, 0x1026);
++    };
++    bool mixed = (dm || dn || dp || dj) && a.proj[6] == b.proj[6];
++    if (mixed) {
++        if (dm) { mix_floats(xf, a.m, 0x78, 1e30f); mix_floats(xf + 0x78, a.m + 0x78, 0x88, 0.5f); }
++        if (dn) mix_floats(xf + 0x400, a.n, 0x60, 1e30f);
++        if (dp) mix_floats(xf + 0x500, a.p, 0x100, 0.5f);
++        if (dj) mix_floats(xf + 0x1020, a.proj, 6, 1e30f);
++        dirty();
++    }
++    // vertices the game moves itself (skinned figures, cloth)
++    static std::vector<uint8_t> buf;
++    auto tm = Clock::now();
++    const uint8_t *p = pieces, *q = o.pieces;
++    size_t bytes = (size_t)d->n * sizeof(GVtx) + 4 * (size_t)npieces;
++    if (std::memcmp(p, q, bytes)) {
++        buf.assign(p, p + bytes);
++        bool same = true;
++        float far = 0, lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
++        size_t at = 0;
++        for (uint32_t i = 0, k, j; i < npieces && same; ++i) {
++            std::memcpy(&k, p + at, 4);
++            std::memcpy(&j, q + at, 4);
++            if (k != j) { same = false; break; }
++            at += 4;
++            for (uint32_t v = 0; v < k; ++v, at += sizeof(GVtx)) {
++                GVtx n, l;
++                std::memcpy(&n, p + at, sizeof n);
++                std::memcpy(&l, q + at, sizeof l);
++                if (std::memcmp(n.mtx, l.mtx, sizeof n.mtx)) { same = false; break; }
++                float x = 0;
++                for (int c = 0; c < 3; ++c) {
++                    x += (n.pos[c] - l.pos[c]) * (n.pos[c] - l.pos[c]);
++                    lo[c] = std::min(lo[c], n.pos[c]);
++                    hi[c] = std::max(hi[c], n.pos[c]);
++                    n.pos[c] = l.pos[c] + (n.pos[c] - l.pos[c]) * between;
++                    n.nrm[c] = l.nrm[c] + (n.nrm[c] - l.nrm[c]) * between;
++                    n.bin[c] = l.bin[c] + (n.bin[c] - l.bin[c]) * between;
++                    n.tan[c] = l.tan[c] + (n.tan[c] - l.tan[c]) * between;
++                }
++                far = std::max(far, x);
++                for (auto& t : n.tc) {
++                    const float* u = l.tc[&t - n.tc];
++                    for (int c = 0; c < 2; ++c) if (std::fabs(t[c] - u[c]) < 0.25f) t[c] = u[c] + (t[c] - u[c]) * between;
++                }
++                for (int s = 0; s < 2; ++s)
++                    for (int c = 0; c < 4; ++c)
++                        n.col[s][c] = (uint8_t)std::lround((float)l.col[s][c] + (float)(n.col[s][c] - l.col[s][c]) * between);
++                std::memcpy(buf.data() + at, &n, sizeof n);
++            }
++        }
++        float size = 0;
++        for (int c = 0; c < 3; ++c) size += (hi[c] - lo[c]) * (hi[c] - lo[c]);
++        if (same && far < 0.1f * size) pieces = buf.data();       // else not the same vertices (particles)
++    }
++    sm_t[2] += (uint64_t)(Clock::now() - tm).count();
++    draw(prim, vflags, pieces, npieces);
++    if (mixed) {
++        std::memcpy(xf, b.m, sizeof b.m);
++        std::memcpy(xf + 0x400, b.n, sizeof b.n);
++        std::memcpy(xf + 0x500, b.p, sizeof b.p);
++        std::memcpy(xf + 0x1020, b.proj, 24);
++        dirty();
++    }
++}
++
+ void exec(const std::vector<uint8_t>& data) {
+     const uint8_t* p = data.data();
+     const uint8_t* end = p + data.size();
+@@ -928,12 +1448,22 @@ void exec(const std::vector<uint8_t>& data) {
+             p += 4u * n;
+             xf_lo = std::min<uint32_t>(xf_lo, a);
+             xf_hi = std::max<uint32_t>(xf_hi, a + n);
++            if (a < 0x600 || (a < 0x1027 && a + n > 0x1020)) snap_old = true;
+             break;
+         }
+         case VC_DRAW: {
+             uint8_t prim = rd<uint8_t>(p), fl = rd<uint8_t>(p);
+             uint32_t pieces = rd<uint32_t>(p);
+-            draw(prim, fl, p, pieces);
++            if (opt.smooth) tick();
++            if (replaying) draw_between(prim, fl, p, pieces);
++            else {
++                if (opt.smooth) {
++                    auto tk = Clock::now();
++                    keep_draw(prim, fl, p, pieces);
++                    sm_t[0] += (uint64_t)(Clock::now() - tk).count();
++                }
++                draw(prim, fl, p, pieces);
++            }
+             for (uint32_t i = 0; i < pieces; ++i) {
+                 uint32_t n = rd<uint32_t>(p);
+                 p += (size_t)n * sizeof(GVtx);
+@@ -945,10 +1475,10 @@ void exec(const std::vector<uint8_t>& data) {
+             uint32_t id = rd<uint32_t>(p);
+             int w = rd<uint16_t>(p), h = rd<uint16_t>(p), levels = rd<uint8_t>(p);
+             Tex& t = texs[id];
+-            ensure_tex(t, w, h, levels);
++            if (!replaying) ensure_tex(t, w, h, levels);
+             for (int l = 0; l < levels; ++l) {
+                 int lw = std::max(1, w >> l), lh = std::max(1, h >> l);
+-                glTextureSubImage2D(t.name, l, 0, 0, lw, lh, GL_RGBA, GL_UNSIGNED_BYTE, p);
++                if (!replaying) glTextureSubImage2D(t.name, l, 0, 0, lw, lh, GL_RGBA, GL_UNSIGNED_BYTE, p);
+                 p += (size_t)lw * lh * 4;
+             }
+             map_src[m] = id;
+@@ -957,12 +1487,118 @@ void exec(const std::vector<uint8_t>& data) {
+         case VC_TEXBIND: { uint8_t m = rd<uint8_t>(p); map_src[m] = rd<uint32_t>(p); break; }
+         case VC_TEXEFB: { uint8_t m = rd<uint8_t>(p); map_src[m] = 1ull << 32 | rd<uint32_t>(p); break; }
+         case VC_FRAME: break;
+-        case VC_DRAWDONE: gx_draw_done_reached(); break;
++        case VC_DRAWDONE: if (!replaying) gx_draw_done_reached(); break;
+         default: rt_die("video: bad record byte %02X", p[-1]);
+         }
+     }
+ }
+ 
++void state_save(GxState& g) {
++    std::memcpy(g.bp, bp, sizeof bp);
++    std::memcpy(g.xf, xf, sizeof xf);
++    std::memcpy(g.reg, tev_reg, sizeof tev_reg);
++    std::memcpy(g.konst, tev_konst, sizeof tev_konst);
++    std::memcpy(g.map, map_src, sizeof map_src);
++}
++void state_load(const GxState& g) {
++    std::memcpy(bp, g.bp, sizeof bp);
++    std::memcpy(xf, g.xf, sizeof xf);
++    std::memcpy(tev_reg, g.reg, sizeof tev_reg);
++    std::memcpy(tev_konst, g.konst, sizeof tev_konst);
++    std::memcpy(map_src, g.map, sizeof map_src);
++    xf_lo = 0;
++    xf_hi = 0x1058;
++}
++void replay(float at) {
++    between = at;
++    replaying = true;
++    replay_at = 0;
++    mid_written.clear();
++    state_load(now_frame.start);
++    for (auto& c : now_frame.chunks) exec(c);
++    replaying = false;
++}
++
++// WIIKIT_SMOOTH_CHECK=N: every N frames, the replay at 1 against this frame and at 0
++// against the last one (mean difference of a colour, 0-255), and PNGs of the three.
++void smooth_check(bool ok) {
++    static const long every = std::getenv("WIIKIT_SMOOTH_CHECK") ? std::atol(std::getenv("WIIKIT_SMOOTH_CHECK")) : 0;
++    static std::vector<uint8_t> before;
++    if (!every) return;
++    auto grab = [](const Tex& t) {
++        std::vector<uint8_t> px((size_t)t.w * t.h * 4);
++        glGetTextureImage(t.name, 0, GL_RGBA, GL_UNSIGNED_BYTE, (GLsizei)px.size(), px.data());
++        return px;
++    };
++    auto off = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
++        if (a.size() != b.size() || a.empty()) return -1.0;
++        uint64_t t = 0;
++        for (size_t i = 0; i < a.size(); ++i) if (i % 4 != 3) t += (uint64_t)std::abs((int)a[i] - b[i]);
++        return (double)t / (double)(a.size() / 4 * 3);
++    };
++    const Tex& real = xfbs[last_xfb];
++    if ((long)(cnt.frames % (uint64_t)every) == every - 1) before = grab(real);
++    if (cnt.frames % (uint64_t)every || before.empty()) return;
++    auto here = grab(real);
++    uint32_t n = 0;
++    for (auto& d : now_frame.draws) n += d.match >= 0;
++    if (!ok) { rt_log("smooth: frame %llu: nothing in between (frames differ by %.2f, %u of %zu draws found)", (unsigned long long)cnt.frames, off(before, here), n, now_frame.draws.size()); return; }
++    GxState end;
++    state_save(end);
++    replay(1);
++    auto one = grab(mids[last_xfb].t);
++    replay(0);
++    auto zero = grab(mids[last_xfb].t);
++    replay(0.5f);
++    auto half = grab(mids[last_xfb].t);
++    state_load(end);
++    rt_log("smooth: frame %llu: frames differ by %.2f; replayed at 1 %.2f off, at 0 %.2f off; half is %.2f from the last, %.2f from this; %u of %zu draws found",
++           (unsigned long long)cnt.frames, off(before, here), off(one, here), off(zero, before), off(half, before), off(half, here), n, now_frame.draws.size());
++    double bad = off(zero, before);
++    if (opt.dump_dir && bad > 0.3 && bad > 0.1 * off(before, here)) {
++        std::string f = std::string(opt.dump_dir) + "/s" + std::to_string(cnt.frames);
++        write_png(f + "_a.png", real.w, real.h, before.data());
++        write_png(f + "_b.png", real.w, real.h, half.data());
++        write_png(f + "_c.png", real.w, real.h, here.data());
++        write_png(f + "_z.png", real.w, real.h, zero.data());
++    }
++}
++
++// A frame's last chunk is done: draws the picture that goes before it.
++void frame_end(int frames) {
++    GxState end;
++    state_save(end);
++    frame_ending = true;
++    auto tm = Clock::now();
++    bool ok = frames == 1 && !last_frame.draws.empty() && match_draws();
++    sm_t[1] += (uint64_t)(Clock::now() - tm).count();
++    ++sm_t[4];
++    if (ok) {                                          // behind: the game's own frames come first
++        std::lock_guard<std::mutex> lk(qmx);
++        if (q_frames > 0) ok = false;
++    }
++    if (!ok) ++sm_skip;
++    smooth_check(ok);
++    if (ok) {
++        auto tr = Clock::now();
++        replay(0.5f);
++        sm_t[3] += (uint64_t)(Clock::now() - tr).count();
++        state_load(end);
++        mids[last_xfb].serial = xfb_serial[last_xfb];
++    }
++    frame_ending = false;
++    tick();
++    std::swap(now_frame, last_frame);
++    {
++        std::lock_guard<std::mutex> lk(qmx);
++        for (auto& c : now_frame.chunks) { c.clear(); if (spare.size() < 16) spare.push_back(std::move(c)); }
++    }
++    now_frame.chunks.clear();
++    now_frame.draws.clear();
++    now_frame.snaps.clear();
++    state_save(now_frame.start);
++}
++
+ // ---- presenting -----------------------------------------------------------------------------------
+ uint32_t crc_table[256];
+ uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0xFFFFFFFFu) {
+@@ -1480,8 +2116,15 @@ void update_pad() {
+     for (int i = 0; i < 4; ++i) classic[i] = c[i];
+ }
+ 
+-void present() {
++void present(bool mid = false) {
+     ++cnt.presents;
++    if (!mid) {
++        static uint64_t shown = 0;
++        uint32_t x = xfb_addr.load();
++        uint64_t s = xfb_serial[xfbs.count(x) ? x : last_xfb];
++        same_shown += s == shown;
++        shown = s;
++    }
+     int ww = 0, wh = 0;
+     SDL_GetWindowSizeInPixels(win, &ww, &wh);
+     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+@@ -1492,7 +2135,7 @@ void present() {
+     auto it = xfbs.find(xfb_addr.load());
+     if (it == xfbs.end()) it = xfbs.find(last_xfb);
+     if (it != xfbs.end() && ww > 0 && wh > 0) {
+-        const Tex& t = it->second;
++        const Tex& t = mid ? mids[it->first].t : it->second;
+         Rect r = picture_rect((float)ww, (float)wh);
+         int dx = (int)std::lround(r.x), dy = (int)std::lround(r.y);
+         int dw = (int)std::lround(r.w), dh = (int)std::lround(r.h);
+@@ -1512,6 +2155,50 @@ void present() {
+     SDL_GL_SwapWindow(win);
+ }
+ 
++// --smooth: at a retrace that shows a new frame the picture in between goes first,
++// and the frame itself half a retrace later. Called between draws too: drawing the
++// next frame must not hold up the one being shown.
++uint32_t tick_seen = 0;
++bool half_due = false;
++Clock::time_point half_at;
++void tick() {
++    static bool in = false;
++    if (in) return;
++    in = true;
++    auto t = Clock::now();
++    static uint32_t came = 0;
++    static Clock::time_point came_at;
++    uint32_t r = retraces.load(), a = xfb_addr.load();
++    if (r != came) { came = r; came_at = t; }
++    if (!xfbs.count(a)) a = last_xfb;
++    uint64_t s = xfb_serial[a];
++    // a frame done just before its retrace: the picture before it is being drawn
++    bool drawing = (replaying || frame_ending) && a == last_xfb && s != shown_serial && t - came_at < std::chrono::milliseconds(7);
++    if (r != tick_seen && !drawing && flipped()) {
++        tick_seen = r;
++        auto m = mids.find(a);
++        bool mid = m != mids.end() && m->second.t.name && s != shown_serial && m->second.serial == s;
++        if (!mid) { if (s == shown_serial) ++sm_same; else ++sm_none; }
++        if (half_due) ++sm_over;
++        shown_serial = s;
++        half_due = mid;
++        half_at = came_at + std::chrono::microseconds(8342);
++        present(mid);
++    } else if (half_due && t >= half_at) {
++        half_due = false;
++        present();
++    }
++    if (g_vperf_on) g_vperf.present += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t).count();
++    if (static uint64_t n = 0; cnt.presents != n) {
++        static auto before = t;
++        n = cnt.presents;
++        ++sm_pics;
++        sm_late += t - before > std::chrono::microseconds(12500);
++        before = t;
++    }
++    in = false;
++}
++
+ void setup() {
+     glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
+     glDisable(GL_DITHER);
+@@ -1670,7 +2357,11 @@ bool video_copy_read(uint32_t addr, int w, int h, std::vector<uint8_t>& rgba) {
+     return true;
+ }
+ 
+-void video_set_xfb(uint32_t a) { xfb_addr.store(a); }
++void video_set_xfb(uint32_t a) {
++    xfb_addr.store(a);
++    xfb_writes.fetch_add(1);
++    if (wake) SDL_SignalSemaphore(wake);
++}
+ void video_set_lines(uint32_t n) { vi_lines.store(n); }
+ std::atomic<bool> want_relative{false};
+ std::mutex motion_mx;
+@@ -1694,10 +2385,39 @@ void video_set_rumble(int chan, bool on) {
+     if (chan >= 0 && chan < 4) rumble_want[chan] = on;
+ }
+ void video_retrace() {
++    retrace_writes = xfb_writes.load();
++    retrace_at = std::chrono::steady_clock::now().time_since_epoch().count();
+     retraces.fetch_add(1);
      if (wake) SDL_SignalSemaphore(wake);
  }
  
@@ -783,7 +1293,7 @@ index 7b3185a..5ae8e8e 100644
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1744,6 +2084,8 @@ void video_run(const char* title) {
+@@ -1744,6 +2464,8 @@ void video_run(const char* title) {
      rt_log("video: internal resolution x%d (EFB %d x %d)", S, EFB_W * S, EFB_H * S);
      setup();
      warm_start();
@@ -792,7 +1302,28 @@ index 7b3185a..5ae8e8e 100644
  
      auto t0 = Clock::now(), t_title = t0;
      uint64_t frames_then = 0;
-@@ -1830,6 +2172,7 @@ void video_run(const char* title) {
+@@ -1812,7 +2534,19 @@ void video_run(const char* title) {
+                 double vtx = ms(g_vperf.vtx), tex = ms(g_vperf.tex), wait = ms(g_vperf.wait), draw = ms(g_vperf.draw),
+                        pres = ms(g_vperf.present);
+                 rt_log("perf: %.1f fps; frame %.1f ms; game thread: vertices %.1f, textures %.1f, waiting for the renderer %.1f; "
+-                       "renderer %.1f, presenting %.1f ms", f / s, 1000.0 * s / f, vtx, tex, wait, draw, pres);
++                       "renderer %.1f, presenting %.1f ms; %llu retraces showed the frame before again", f / s, 1000.0 * s / f, vtx, tex, wait, draw, pres,
++                       (unsigned long long)same_shown);
++                same_shown = 0;
++            }
++            if (g_vperf_on && opt.smooth && sm_t[4]) {
++                double f = 1e6 * (double)sm_t[4];
++                rt_log("smooth: %.1f pictures a second, %llu late, %llu frames with none in between; retraces: %llu same frame again, %llu without its picture, %llu over a due one", (double)sm_pics / s, (unsigned long long)sm_late,
++                       (unsigned long long)sm_skip, (unsigned long long)sm_same, (unsigned long long)sm_none, (unsigned long long)sm_over);
++                sm_same = sm_none = sm_over = 0;
++                sm_pics = sm_late = sm_skip = 0;
++                rt_log("smooth: noting draws %.1f, matching %.1f, mixing vertices %.1f, drawing in between %.1f ms", (double)sm_t[0] / f,
++                       (double)sm_t[1] / f, (double)sm_t[2] / f, (double)sm_t[3] / f);
++                std::memset(sm_t, 0, sizeof sm_t);
+             }
+             frames_then = cnt.frames;
+             t_title = now;
+@@ -1830,19 +2564,37 @@ void video_run(const char* title) {
              if (c.readback) { if (c.copy) copy_readback(c.copy); else efb_readback(); busy = true; continue; }
              auto te = Clock::now();
              exec(c.data);
@@ -800,25 +1331,60 @@ index 7b3185a..5ae8e8e 100644
              if (g_vperf_on) g_vperf.draw += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - te).count();
              {
                  std::lock_guard<std::mutex> lk(qmx);
+                 q_frames -= c.frames;
+-                c.data.clear();
+-                if (spare.size() < 16) spare.push_back(std::move(c.data));
++                if (opt.smooth) now_frame.chunks.push_back(std::move(c.data));
++                else {
++                    c.data.clear();
++                    if (spare.size() < 16) spare.push_back(std::move(c.data));
++                }
+             }
+             q_space.notify_all();
++            if (opt.smooth && c.frames) {
++                auto ts = Clock::now();
++                frame_end(c.frames);
++                if (g_vperf_on) g_vperf.draw += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - ts).count();
++            }
+             busy = true;
+-            if (retraces.load() != seen) break;
++            if (opt.smooth) tick();
++            else if (retraces.load() != seen) break;
+         }
+         uint32_t r = retraces.load();
+-        if (r != seen) {
++        if (opt.smooth) {
++            tick();
++            if (half_due && !busy) {                     // to the moment, as near as the system's timer goes
++                auto left = std::chrono::duration_cast<std::chrono::microseconds>(half_at - Clock::now()).count();
++                if (left >= 1500) SDL_WaitSemaphoreTimeout(wake, (Sint32)(left / 1000 - 1) + 0);
++                else if (left > 0) SDL_DelayPrecise((Uint64)left * 1000);
++                busy = true;
++            }
++        } else if (r != seen && flipped()) {
+             seen = r;
+             auto tp = Clock::now();
+             present();
 diff --git i/runtime/video.h w/runtime/video.h
-index 3853216..403a285 100644
+index 3853216..7327620 100644
 --- i/runtime/video.h
 +++ w/runtime/video.h
-@@ -78,6 +78,7 @@ struct VideoOptions {
+@@ -78,6 +78,8 @@ struct VideoOptions {
      // the background as the game starts, before it first draws with them.
      std::string shader_list;                 // the list this machine's runs add to; empty = none
      std::vector<std::string> shader_lists;   // lists only read (--shader-list): a port's own
 +    bool prepare_shaders = false;               // make every listed program before the game starts
++    bool smooth = false;                        // draw a frame in between every two of the game's
      int input = -1;                          // channel 1's sources, INPUT_MODE_* (windows.h has INPUT_*); -1: the key file's
  };
  enum { INPUT_MODE_AUTO, INPUT_MODE_PAD, INPUT_MODE_KEYBOARD };
-@@ -125,3 +126,4 @@ void write_png(const std::string& path, int w, int h, const uint8_t* rgba);   //
+@@ -125,3 +127,4 @@ void write_png(const std::string& path, int w, int h, const uint8_t* rgba);   //
  // Runs the window and the renderer on the calling thread (the process's main
  // thread) until the window is closed; the game runs on its own threads.
  void video_run(const char* title);
 +int video_link_worker(const char* cache);      // main() of a process that links programs for another
 diff --git i/runtime/wiiboot.cpp w/runtime/wiiboot.cpp
-index 1596705..b703e7d 100644
+index 1596705..58c7649 100644
 --- i/runtime/wiiboot.cpp
 +++ w/runtime/wiiboot.cpp
 @@ -45,6 +45,7 @@
@@ -829,11 +1395,12 @@ index 1596705..b703e7d 100644
      if (argc < 2) {
          std::fprintf(stderr, "usage: wiiboot EXTRACT_DIR [--nand DIR] [--fonts DIR] [--symbols symbols.tsv] "
                               "[--mmio-log] [--watch SECONDS]\n"
-@@ -87,6 +88,7 @@ int main(int argc, char** argv) {
+@@ -87,6 +88,8 @@ int main(int argc, char** argv) {
              ++i;
          } else if (!std::strcmp(argv[i], "--fullscreen")) vo.fullscreen = true;
          else if (!std::strcmp(argv[i], "--keys") && i + 1 < argc) vo.keys = argv[++i];
 +        else if (!std::strcmp(argv[i], "--prepare-shaders")) vo.prepare_shaders = true;
++        else if (!std::strcmp(argv[i], "--smooth")) vo.smooth = true;
          else if (!std::strcmp(argv[i], "--shader-list") && i + 1 < argc) vo.shader_lists.push_back(argv[++i]);
          else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) {
              std::string m = argv[++i];
