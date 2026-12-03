@@ -11,11 +11,12 @@ Wii's rate.
 
 **Prepare every shader before playing:** `pandora-tower/run.sh --prepare-shaders`
 makes all the shaders in `shaderlist.txt` before the game starts, with a progress
-bar: 33 s the first time, 9 s once the graphics driver has them stored. Same
+bar: 37 s the first time, about 10 s once the graphics driver has them stored. Same
 scripted visit to a tower, empty caches, 1080p, one run each: 2.3 s lost to late
 frames with the old list and no preparing, none with the new list and preparing.
-The list is not complete: the Wii has no finished list of shaders, so it holds the
-ones met so far, and a story scene can still bring new ones.
+The list (1,344) holds the ones met so far, since the Wii has no finished list: all 25
+areas and 211 story scenes and boss fights, each played for about a minute or less. A boss
+fight's start, same test: 2 late frames with the list before those scenes, none after.
 
 **120 pictures a second:** `pandora-tower/run.sh --smooth --fullscreen`. The game still
 runs at 60; the renderer keeps each frame's drawing commands and draws them again
@@ -30,7 +31,8 @@ and things that just appeared are not put in between. Not yet judged by eye on a
 **The shader tour** finds them with no one playing. The game's own script commands
 load each of its 25 areas and put the hero at points all over them. `tour_points.py`
 makes the stops from the disc (its output is game data: do not commit it). Then set
-`PANDORA_TOUR=50 PANDORA_TOUR_STOPS=FILE` on a copy of the saves. Use a fresh game for
+`PANDORA_TOUR=50 PANDORA_TOUR_STOPS=FILE` on a copy of the saves. A line `event N` starts a scene or a
+boss fight, and `scan` logs which numbers the area has. Use a fresh game for
 every 8 stops or so: on long tours the hero gets stuck on the travel map. New shaders
 are written to `shaderlist.txt` next to the folder the game runs in.
 

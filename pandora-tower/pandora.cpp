@@ -47,7 +47,8 @@ void controls(int chan, ClassicState& s) {
 }
 // The shader tour, to meet the game's shaders with no one playing. From PANDORA_TOUR
 // seconds on, the hero goes through the stops in PANDORA_TOUR_STOPS (tour_points.py):
-// "area" loads one of the game's 25 areas, "area x y z" puts him there. Both are
+// "area" loads one of the game's 25 areas, "area x y z" puts him there, "event N"
+// starts one of the area's scenes and "scan" logs which numbers N it has. The first two are
 // commands of the game's own scripts, whose values are a type (1 whole, 2 real) and a word.
 // Run it on a copy of the saves.
 void script(uint32_t command, std::initializer_list<std::pair<int, uint32_t>> values) {
@@ -65,7 +66,7 @@ void tour() {
     static const char* from = std::getenv("PANDORA_TOUR");
     static const char* path = std::getenv("PANDORA_TOUR_STOPS");
     if (!from || !path || !wpad_context_get()) return;
-    struct Stop { int area, n; float p[3]; };
+    struct Stop { int area, n; float p[3]; int event; };
     static std::vector<Stop> stops;
     static size_t at = 0;
     static const auto t0 = std::chrono::steady_clock::now();
@@ -76,7 +77,9 @@ void tour() {
         while (f && std::fgets(line, sizeof line, f)) {
             Stop s{};
             s.n = std::sscanf(line, "%d %f %f %f", &s.area, &s.p[0], &s.p[1], &s.p[2]);
-            if (s.n == 1 || s.n == 4) stops.push_back(s);
+            if (std::sscanf(line, "event %d", &s.event) == 1) s.n = 9;
+            if (!std::strncmp(line, "scan", 4)) { s.event = -1; s.n = 9; }
+            if (s.n == 1 || s.n == 4 || s.n == 9) stops.push_back(s);
         }
         if (f) std::fclose(f);
         if (stops.empty()) { from = nullptr; return; }
@@ -99,7 +102,26 @@ void tour() {
     }
     again = 0;
     const Stop& s = stops[at++];
-    if (s.n == 1) {
+    if (s.n == 9) {
+        static int id = 0;
+        int last = s.event < 0 ? 32768 : s.event + 1;
+        if (s.event >= 0) { id = s.event; rt_log("tour: %zu of %zu, event %d in area %d", at, stops.size(), id, here); }
+        PPCContext base = *wpad_context_get();
+        uint32_t back = base.r[1];
+        base.r[1] = (base.r[1] - 0x400) & ~15u;
+        st32(base.r[1], back);
+        for (int k = 0; k < 400 && id < last; ++k, ++id) {               // a few at a time: a scan takes a second
+            PPCContext c = base;
+            c.r[3] = ld32(0x807F79C0u - 0x684C);                       // the scripts' manager
+            c.r[4] = (uint32_t)id;
+            c.r[5] = c.r[6] = c.r[7] = 0;
+            ppc_call_indirect(c, 0x800AB7D0u);
+            if (c.r[3]) rt_log("tour: area %d answers event %d", here, id);
+        }
+        if (id < last) { --at; return; }
+        id = 0;
+        next = t + (s.event < 0 ? 3 : 25);
+    } else if (s.n == 1) {
         rt_log("tour: %zu of %zu, area %d (from %d)", at, stops.size(), s.area, here);
         script(0x800B592Cu, {{1, (uint32_t)s.area}, {1, 0}});          // FieldChange
         next = t + 18;
