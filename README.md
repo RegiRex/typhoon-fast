@@ -1,0 +1,51 @@
+# typhoon-fast
+
+The fast track of Project Typhoon: **The Last Story** (Wii, 2011) running
+as a native program, on Linux first, then Android (AYN Thor).
+
+It builds on the open-source PC port
+[vs-sr-dev/pc-thelaststory](https://github.com/vs-sr-dev/pc-thelaststory)
+and its toolkit [vs-sr-dev/wiikit](https://github.com/vs-sr-dev/wiikit)
+(both MIT; `scripts/build-linux.sh` fetches them, pinned by commit, into `upstream/`), with the
+decompilation [TheSoraHD/TheLastStoryDecomp](https://github.com/TheSoraHD/TheLastStoryDecomp)
+(CC0) as the map of the game's code.
+
+**Bring your own disc.** This repository holds scripts and notes only. No
+game files, nothing extracted from a disc, ever.
+
+## Status
+
+| Date | What |
+|---|---|
+| 2026-12-02 | Boots on Linux from a North American disc (SLSEXJ) into Chapter 1's cave and its tutorials, with no changes to the port. See `docs/na-vs-pal.md` for why the North American disc works, `docs/logs/linux-runs.csv` for each run. |
+
+Next: play it by hand on Linux; then the Android build (OpenGL 4.5 on the
+desktop today; the Thor wants Vulkan or GLES).
+
+## How it works, in short
+
+The Wii's processor runs PowerPC code. Instead of emulating that processor
+instruction by instruction (what Dolphin does), the recompiler translates
+the game's whole executable into C++ once, ahead of time, and a normal
+compiler turns that into a native program. A runtime library stands in for
+the Wii's hardware: graphics become OpenGL, sound goes to the PC's audio,
+a gamepad acts as the Classic Controller.
+
+## Build and run (Arch / Omarchy)
+
+    sudo pacman -S --needed python cmake clang sdl3 pkgconf
+    git clone https://github.com/RegiRex/typhoon-fast
+    cd typhoon-fast
+    scripts/build-linux.sh "/path/to/Last Story.wbfs"   # ~5 minutes, 5 GB extracted
+    scripts/run-linux.sh
+
+Later rebuilds: `scripts/build-linux.sh` with no argument. Keys: a gamepad
+is the Classic Controller; the keyboard map is written to
+`upstream/pc-thelaststory/build/keys.txt` on first run; F11 fullscreen.
+
+## Layout
+
+    scripts/   build-linux.sh, run-linux.sh
+    tools/     dol_id.py (which release a main.dol is), na_vs_pal.py
+    docs/      notes; docs/logs/ one row per test run
+    upstream/  (not in git) pc-thelaststory with wiikit inside, and the build
