@@ -3,3 +3,4 @@ date,total_mb,game_files_mb,android_tools_mb,sessions_mb,builds_and_other_mb,dis
 2026-12-02,3188,9,2589,9,581,82151,game read from the .wbfs; 4.8 GB extracted copy removed
 2026-12-02,3482,9,2589,9,875,81966,first Android app built
 2026-12-03,3620,9,2589,9,1013,72401,settings menu
+2026-12-03,4004,9,2589,9,1397,71863,second Android app: batched drawing, larger sound buffer

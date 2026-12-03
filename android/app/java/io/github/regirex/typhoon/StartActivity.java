@@ -22,7 +22,7 @@ import java.io.RandomAccessFile;
 /** Asks for file access, finds the disc image, unpacks the small files, then starts the game. */
 public class StartActivity extends Activity {
     private TextView text;
-    private Button button;
+    private Button button, other;
     private boolean busy;
 
     @Override protected void onCreate(Bundle b) {
@@ -37,6 +37,9 @@ public class StartActivity extends Activity {
         button = new Button(this);
         l.addView(text);
         l.addView(button, new LinearLayout.LayoutParams(-2, -2));
+        other = new Button(this);
+        other.setVisibility(android.view.View.GONE);
+        l.addView(other, new LinearLayout.LayoutParams(-2, -2));
         setContentView(l);
     }
 
@@ -50,6 +53,11 @@ public class StartActivity extends Activity {
             return;
         }
         search();
+    }
+
+    private void play(String image, boolean plain) {
+        startActivity(new Intent(this, GameActivity.class).putExtra("image", image).putExtra("plain", plain));
+        finish();
     }
 
     private void show(String s, String label, Runnable r) {
@@ -82,8 +90,10 @@ public class StartActivity extends Activity {
                     return;
                 }
                 getPreferences(MODE_PRIVATE).edit().putString("image", image).apply();
-                startActivity(new Intent(this, GameActivity.class).putExtra("image", image));
-                finish();
+                show("Ready.", "Play", () -> play(image, false));
+                other.setVisibility(android.view.View.VISIBLE);
+                other.setText("Play with the older, slower drawing (to compare)");
+                other.setOnClickListener(v -> play(image, true));
             });
         }).start();
     }
