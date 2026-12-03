@@ -43,6 +43,13 @@ Later rebuilds: `scripts/build-linux.sh` with no argument. Keys: a gamepad
 is the Classic Controller; the keyboard map is written to
 `upstream/pc-thelaststory/build/keys.txt` on first run; F11 fullscreen.
 
+## Recorded sessions
+
+`scripts/run-linux.sh` records each run in `sessions/<date_time>/` (local
+only, not in git): a log with the speed every second and every late frame,
+a picture of the game's window about every 10 seconds, and a copy of the
+save. `RECORD=0 scripts/run-linux.sh` plays without recording.
+
 ## Layout
 
     scripts/   build-linux.sh, run-linux.sh

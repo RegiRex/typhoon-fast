@@ -11,3 +11,4 @@ build/
 *.jpg
 __pycache__/
 upstream/
+sessions/

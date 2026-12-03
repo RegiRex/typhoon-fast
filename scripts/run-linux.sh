@@ -1,9 +1,40 @@
 #!/usr/bin/env bash
-# Start the native build. Extra arguments go to wiiboot.
-# F11 fullscreen. A gamepad acts as the Classic Controller.
+# Start the native build and record the session, so it can be looked at later.
+# Extra arguments go to wiiboot. F11 fullscreen. A gamepad acts as the Classic Controller.
+#
+# Each run gets a folder, sessions/<date_time>/ (not in git, never uploaded):
+#   game.log       speed once a second, every late frame, every error, with the time of day
+#   frames/        a picture of the game's own window (not the desktop) about every 10 s
+#   savedata.dat   a copy of the save as it was when the game closed
+# RECORD=0 scripts/run-linux.sh plays without recording.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 B="$ROOT/upstream/pc-thelaststory/build"
 cd "$B/run1"
-exec ../recomp-build/wiiboot ../extract --symbols ../recomp/symbols.tsv \
-    --nand ../nand --fonts ../fonts --shader-list ../../tools/shaderlist.txt "$@"
+GAME=(../recomp-build/wiiboot ../extract --symbols ../recomp/symbols.tsv
+      --nand ../nand --fonts ../fonts --shader-list ../../tools/shaderlist.txt)
+if [ "${RECORD:-1}" = 0 ]; then exec "${GAME[@]}" "$@"; fi
+
+OUT="$ROOT/sessions/$(date +%Y-%m-%d_%H%M%S)"
+mkdir -p "$OUT/frames"
+
+# The game writes large PNGs: shrink each to a small JPEG once it is complete.
+shrink() {
+    command -v magick >/dev/null || return 0
+    find "$OUT/frames" -name '*.png' "$@" -print0 | while IFS= read -r -d '' f; do
+        nice magick "$f" -resize 960x "${f%.png}.jpg" && rm -f "$f"
+    done
+}
+( while sleep 15; do shrink -mmin +0.1 || true; done ) &
+SHRINKER=$!
+finish() {
+    kill "$SHRINKER" 2>/dev/null || true
+    shrink || true
+    cp ../nand/title/00010000/534c5345/data/savedata.dat "$OUT/" 2>/dev/null || true
+    echo "Session recorded in $OUT"
+}
+trap finish EXIT
+
+# PERF: the speed line each second. HITCH: frames later than 50 ms and what the game was doing.
+WIIKIT_PERF=1 TLS_HITCH=1 "${GAME[@]}" --dump "$OUT/frames" --dump-every 600 "$@" 2>&1 |
+    gawk '{ print strftime("%H:%M:%S"), $0; fflush() }' > "$OUT/game.log"
