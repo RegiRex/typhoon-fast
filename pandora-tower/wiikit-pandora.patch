@@ -295,7 +295,7 @@ index daf73d5..ea45e45 100644
  
  // ---- audio (ax.cpp, audio.cpp) --------------------------------------------------------
 diff --git i/runtime/video.cpp w/runtime/video.cpp
-index 7b3185a..2307206 100644
+index 7b3185a..58374d9 100644
 --- i/runtime/video.cpp
 +++ w/runtime/video.cpp
 @@ -29,9 +29,17 @@
@@ -1293,16 +1293,37 @@ index 7b3185a..2307206 100644
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1744,6 +2464,8 @@ void video_run(const char* title) {
+@@ -1744,6 +2464,16 @@ void video_run(const char* title) {
      rt_log("video: internal resolution x%d (EFB %d x %d)", S, EFB_W * S, EFB_H * S);
      setup();
      warm_start();
-+    if (opt.prepare_shaders && !prepare_shaders()) std::_Exit(0);
++    if (opt.prepare_shaders) {
++        if (!prepare_shaders()) std::_Exit(0);
++        // its progress window took the events that say which pads are there
++        int n = 0;
++        if (SDL_JoystickID* ids = SDL_GetGamepads(&n)) {
++            for (int i = 0; i < n; ++i) pad_added(ids[i]);
++            SDL_free(ids);
++        }
++    }
 +    SDL_SetWindowTitle(win, title);
  
      auto t0 = Clock::now(), t_title = t0;
      uint64_t frames_then = 0;
-@@ -1812,7 +2534,19 @@ void video_run(const char* title) {
+@@ -1791,6 +2521,12 @@ void video_run(const char* title) {
+             std::_Exit(0);
+         }
+         update_pad();
++        {
++            static int pw = 0, ph = 0;                       // the window's size in pixels, when it changes
++            int ww = 0, wh = 0;
++            SDL_GetWindowSizeInPixels(win, &ww, &wh);
++            if (ww != pw || wh != ph) rt_log("video: window %d x %d pixels, the game drawn at %d x %d", pw = ww, ph = wh, EFB_W * S, 480 * S);
++        }
+         {
+             bool rel = want_relative && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS);
+             if (rel != SDL_GetWindowRelativeMouseMode(win)) SDL_SetWindowRelativeMouseMode(win, rel);
+@@ -1812,7 +2548,19 @@ void video_run(const char* title) {
                  double vtx = ms(g_vperf.vtx), tex = ms(g_vperf.tex), wait = ms(g_vperf.wait), draw = ms(g_vperf.draw),
                         pres = ms(g_vperf.present);
                  rt_log("perf: %.1f fps; frame %.1f ms; game thread: vertices %.1f, textures %.1f, waiting for the renderer %.1f; "
@@ -1323,7 +1344,7 @@ index 7b3185a..2307206 100644
              }
              frames_then = cnt.frames;
              t_title = now;
-@@ -1830,19 +2564,37 @@ void video_run(const char* title) {
+@@ -1830,19 +2578,37 @@ void video_run(const char* title) {
              if (c.readback) { if (c.copy) copy_readback(c.copy); else efb_readback(); busy = true; continue; }
              auto te = Clock::now();
              exec(c.data);
