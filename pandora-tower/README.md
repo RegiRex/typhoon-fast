@@ -14,18 +14,19 @@ makes all the shaders in `shaderlist.txt` before the game starts, with a progres
 bar: 37 s the first time, about 10 s once the graphics driver has them stored. Same
 scripted visit to a tower, empty caches, 1080p, one run each: 2.3 s lost to late
 frames with the old list and no preparing, none with the new list and preparing.
-The list (1,344) holds the ones met so far, since the Wii has no finished list: all 25
+The list (1,571) holds the ones met so far, since the Wii has no finished list: all 25
 areas and 211 story scenes and boss fights, each played for about a minute or less. A boss
 fight's start, same test: 2 late frames with the list before those scenes, none after.
 
 **120 pictures a second:** `pandora-tower/run.sh --smooth --fullscreen`. The game still
 runs at 60; the renderer keeps each frame's drawing commands and draws them again
-with everything halfway between the last frame and this one. Costs 3 to 6 ms of
+with everything halfway between the last frame and this one. Costs 5 to 7 ms of
 processor time a frame and 8 ms more delay between a button and the picture.
-When there is no time for it, the game's own frames come first. Measured without a
+When both pictures would take over 13 ms of a frame, the one in between is left out, so the
+game keeps its speed (`WIIKIT_SMOOTH_BUDGET=ms`, 0 for no limit). Measured without a
 screen at 1080p, 2026-12-03: 118 to 120 pictures a second in a tower. Checked over all
 the areas: a frame replayed as it was gives the same picture back. Particles, fades
-and things that just appeared are not put in between. Not yet judged by eye on a screen.
+and things that just appeared are not put in between.
 `WIIKIT_SMOOTH_CHECK=N` does the check every N frames.
 
 **The shader tour** finds them with no one playing. The game's own script commands
@@ -51,11 +52,11 @@ are written to `shaderlist.txt` next to the folder the game runs in.
   - Frame drops in play: settings the Wii's graphics chip was not using still made
     a new shader each time. 4143 listed shaders were 554 different ones.
   - Pauses when something new appears: new shaders are linked in two helper
-    processes, and the most similar shader stands in until they are ready. Threads
-    did not help, because NVIDIA's driver holds up drawing while another thread
-    links. `WIIKIT_LINK_LATER=0` turns it off. Same 85 s run with a fifth of the
-    known shaders withheld, once each: 4.4 s lost to late frames before, 3.4 s
-    after (about 1.8 s of both is loading).
+    processes, and one shader that can do anything the Wii's chip can (slower, but
+    exact) draws with it until they are ready. A 75 s run with no shader known,
+    once each: frames waited 5.7 s for linking before, not at all after. Threads did not help,
+    because NVIDIA's driver holds up drawing while another thread links.
+    `WIIKIT_LINK_LATER=0` turns it off.
 
   - Stutter at a steady 60 fps: the renderer showed a picture at the retrace, but the
     game says which one just after it. About 5 pictures a second were shown twice and the
