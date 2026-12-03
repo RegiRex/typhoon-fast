@@ -58,6 +58,14 @@ are written to `shaderlist.txt` next to the folder the game runs in.
     because NVIDIA's driver holds up drawing while another thread links.
     `WIIKIT_LINK_LATER=0` turns it off.
 
+  - The game's side took 10.5 ms of a 16.7 ms frame, most of it wiikit reading the
+    game's drawing commands (about 12,000 small draws a frame): the vertex format was
+    worked out again for every draw, the timer of `WIIKIT_PERF` cost as much as a draw,
+    and a texture that is a copy of the screen was hashed at every use. Now 7.4 ms in
+    the same place. With retraces sped up (`WIIKIT_HZ=480`, a test: the game then runs
+    too fast) it reaches about 190 frames a second at the first tower's entrance where
+    it reached 80, and 105 to 120 in a heavier room. `WIIKIT_VTXCHECK=1` compares every
+    draw's vertices with the plain decoder: none of 66 million differed.
   - Stutter at a steady 60 fps: the renderer showed a picture at the retrace, but the
     game says which one just after it. About 5 pictures a second were shown twice and the
     next skipped. Now it waits for that (3 ms at most): none in the same run.

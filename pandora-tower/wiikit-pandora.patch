@@ -35,10 +35,57 @@ index 3941f3b..8dacdec 100644
      st32(0x80003154, 0xDEADBEEF);
      st32(0x80003158, 0x0000FF16);                  // DDR vendor
 diff --git i/runtime/core.cpp w/runtime/core.cpp
-index d0baebf..3363ca3 100644
+index d0baebf..8adabdf 100644
 --- i/runtime/core.cpp
 +++ w/runtime/core.cpp
-@@ -234,9 +234,9 @@ void rt_log(const char* fmt, ...) {
+@@ -21,13 +21,45 @@ extern const PPCSymbol g_ppc_symbols[];
+ uint8_t* g_mem = nullptr;
+ thread_local PPCContext* t_ppc = nullptr;
+ 
+-PPCFunc ppc_lookup(uint32_t addr) {
++// Indirect calls (virtual functions, callbacks) come by the thousand a frame: the
++// functions of the first 32 MB from the lowest address are in a table by address,
++// the rest (and what is not a function) go through the sorted list.
++namespace {
++PPCFunc lookup_sorted(uint32_t addr) {
+     size_t lo = 0, hi = g_ppc_nfuncs;
+     while (lo < hi) {
+         size_t mid = (lo + hi) / 2;
+         if (g_ppc_funcs[mid].addr < addr) lo = mid + 1; else hi = mid;
+     }
+     if (lo < g_ppc_nfuncs && g_ppc_funcs[lo].addr == addr) return g_ppc_funcs[lo].fn;
++    return nullptr;
++}
++struct FuncTable {
++    uint32_t base = 0;
++    std::vector<PPCFunc> fn;
++    FuncTable() {
++        if (!g_ppc_nfuncs) return;
++        base = g_ppc_funcs[0].addr & ~3u;
++        uint32_t span = 0;
++        for (size_t i = 0; i < g_ppc_nfuncs; ++i) {
++            uint32_t d = g_ppc_funcs[i].addr - base;
++            if (d < (32u << 20) && !(d & 3)) span = std::max(span, d);
++        }
++        fn.assign((size_t)(span >> 2) + 1, nullptr);
++        for (size_t i = 0; i < g_ppc_nfuncs; ++i) {
++            uint32_t d = g_ppc_funcs[i].addr - base;
++            if (d <= span && !(d & 3)) fn[d >> 2] = g_ppc_funcs[i].fn;
++        }
++    }
++};
++}
++
++PPCFunc ppc_lookup(uint32_t addr) {
++    static const FuncTable t;
++    uint32_t d = addr - t.base;
++    if (!(d & 3) && (d >> 2) < t.fn.size()) {
++        if (PPCFunc f = t.fn[d >> 2]) return f;
++    } else if (PPCFunc f = lookup_sorted(addr)) return f;
+     // a loaded RSO module's code: recompiled at a virtual address
+     if (uint32_t v = rso_virtual(addr)) return ppc_lookup(v);
+     return nullptr;
+@@ -234,9 +266,9 @@ void rt_log(const char* fmt, ...) {
  void rt_backtrace(const PPCContext& c, FILE* out, int max) {
      std::fprintf(out, "  lr  %08X  %s\n", c.lr, rt_name(c.lr).c_str());
      uint32_t sp = c.r[1];
@@ -51,10 +98,37 @@ index d0baebf..3363ca3 100644
          std::fprintf(out, "  %08X  %s\n", lr, rt_name(lr).c_str());
          sp = next;
 diff --git i/runtime/gx.cpp w/runtime/gx.cpp
-index f3b4379..d77aaa6 100644
+index f3b4379..4e9b02b 100644
 --- i/runtime/gx.cpp
 +++ w/runtime/gx.cpp
-@@ -109,7 +109,7 @@ void warn_once(const char* what, uint32_t v) {
+@@ -28,6 +28,7 @@
+ #include "video.h"
+ #include <algorithm>
+ #include <mutex>
++#include <cstddef>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -53,6 +54,9 @@ struct Stats { uint64_t cmds, draws, verts, dls, copies, frames, done, uploads,
+ // WIIKIT_GXTRACE=N: every command of frame N (counted in XFB copies) to
+ // gxtrace_N.txt; F12 in the window asks for the next frame the same way
+ std::atomic<bool> trace_next{false};
++const bool trace_env = std::getenv("WIIKIT_GXTRACE") != nullptr;
++std::atomic<bool> trace_asked{false};                  // F12 was pressed at some time
++inline bool tracing() { return trace_env || trace_asked.load(std::memory_order_relaxed); }
+ FILE* trace_file() {
+     static long want = std::getenv("WIIKIT_GXTRACE") ? std::atol(std::getenv("WIIKIT_GXTRACE")) : -1;
+     static FILE* f = nullptr;
+@@ -71,7 +75,7 @@ FILE* trace_file() {
+     }
+     return f;
+ }
+-#define TRACE(...) do { if (FILE* tf_ = trace_file()) std::fprintf(tf_, __VA_ARGS__); } while (0)
++#define TRACE(...) do { if (tracing()) if (FILE* tf_ = trace_file()) std::fprintf(tf_, __VA_ARGS__); } while (0)
+ 
+ // CP control: 0 GP read enable, 1 breakpoint enable, 2/3 overflow/underflow
+ // interrupt enable, 4 GP link enable, 5 breakpoint interrupt enable
+@@ -109,7 +113,7 @@ void warn_once(const char* what, uint32_t v) {
  
  // guest physical range [a, a + n) is in MEM1 or MEM2
  bool mem_ok(uint32_t a, size_t n) {
@@ -63,6 +137,266 @@ index f3b4379..d77aaa6 100644
  }
  
  // ---- the record ------------------------------------------------------------------------------
+@@ -175,7 +179,7 @@ uint32_t tex_next_id = 1, tex_gen = 1;
+ uint8_t tex_dirty = 0xFF;                          // maps whose binding must be looked at again
+ uint64_t map_bound[8];                             // what the renderer has on each map
+ 
+-struct CopyRec { size_t size; uint64_t hash; uint32_t fmt; int w, h; };
++struct CopyRec { size_t size; uint64_t hash; uint32_t fmt; int w, h; uint32_t gen; };
+ std::unordered_map<uint32_t, CopyRec> copies;      // EFB copies to texture, by address
+ 
+ // texture format an EFB copy format produces in RAM (for its size)
+@@ -203,9 +207,16 @@ void bind_map(int m) {
+     uint32_t fmt = img0 >> 20 & 15, addr = (img3 & 0xFFFFFF) << 5;
+     if (img1 >> 21 & 1) warn_once("texture preloaded in TMEM (not modelled), map", m);
+ 
++    // An EFB copy's bytes are hashed again as a texture's are: after GXInvalidateTexAll,
++    // or when the map names another shape than the copy's.
+     auto c = copies.find(addr);
+-    if (c != copies.end() && mem_ok(addr, c->second.size) &&
+-        hash_mem(host(virt(addr)), c->second.size) == c->second.hash) {
++    auto copy_stands = [&](CopyRec& r) {
++        if (r.gen == tex_gen && r.fmt == fmt && r.w == w && r.h == h) return true;
++        if (!mem_ok(addr, r.size) || hash_mem(host(virt(addr)), r.size) != r.hash) return false;
++        if (r.fmt == fmt && r.w == w && r.h == h) r.gen = tex_gen;
++        return true;
++    };
++    if (c != copies.end() && copy_stands(c->second)) {
+         uint64_t tag = 1ull << 32 | addr;
+         if (map_bound[m] != tag) {
+             put<uint8_t>(VC_TEXEFB);
+@@ -283,6 +294,7 @@ void bind_map(int m) {
+ }
+ 
+ void sync_textures() {
++    if (!tex_dirty) return;
+     uint32_t todo = used_maps() & tex_dirty;
+     for (int m = 0; m < 8; ++m)
+         if (todo >> m & 1) bind_map(m);
+@@ -387,7 +399,7 @@ const uint8_t* fetch(uint32_t mode, int arr, int size, const uint8_t*& p, uint32
+     return host(virt(cp[0xA0 + arr] + idx * cp[0xB0 + arr] + sub));
+ }
+ 
+-uint8_t decode_vertices(const VtxFmt& f, const uint8_t* p, uint32_t count, GVtx* out) {
++uint8_t decode_vertices_ref(const VtxFmt& f, const uint8_t* p, uint32_t count, GVtx* out) {
+     uint32_t pos = f.lo >> 9 & 3, nrm = f.lo >> 11 & 3, col[2] = {f.lo >> 13 & 3, f.lo >> 15 & 3};
+     uint8_t flags = (col[0] ? VTX_COL0 : 0) | (col[1] ? VTX_COL1 : 0) | (nrm ? VTX_NRM : 0) |
+                     (nrm && f.nbt ? VTX_NBT : 0);
+@@ -429,6 +441,82 @@ uint8_t decode_vertices(const VtxFmt& f, const uint8_t* p, uint32_t count, GVtx*
+     return flags;
+ }
+ 
++// n components of one format, the format looked at once
++// (to bytes: the record is not aligned)
++inline void read_n(const uint8_t* q, uint32_t fmt, float sc, int n, uint8_t* d) {
++    auto put_f = [&](int i, float v) { std::memcpy(d + 4 * i, &v, 4); };
++    switch (fmt) {
++    case 0: for (int i = 0; i < n; ++i) put_f(i, q[i] * sc); break;
++    case 1: for (int i = 0; i < n; ++i) put_f(i, (int8_t)q[i] * sc); break;
++    case 2: for (int i = 0; i < n; ++i) put_f(i, be16(q + 2 * i) * sc); break;
++    case 3: for (int i = 0; i < n; ++i) put_f(i, (int16_t)be16(q + 2 * i) * sc); break;
++    default:
++        for (int i = 0; i < n; ++i) { uint32_t u = be32(q + 4 * i); std::memcpy(d + 4 * i, &u, 4); }
++        break;
++    }
++}
++
++// The vertices of a draw, each attribute's format looked at once a vertex and not once a number.
++// WIIKIT_VTXCHECK=1 compares each draw with decode_vertices_ref, the plain way.
++uint8_t decode_vertices(const VtxFmt& f, const uint8_t* p, uint32_t count, GVtx* out) {
++    const uint32_t pos = f.lo >> 9 & 3, nrm = f.lo >> 11 & 3, col[2] = {f.lo >> 13 & 3, f.lo >> 15 & 3};
++    const uint8_t flags = (col[0] ? VTX_COL0 : 0) | (col[1] ? VTX_COL1 : 0) | (nrm ? VTX_NRM : 0) |
++                          (nrm && f.nbt ? VTX_NBT : 0);
++    const int nsz = fmt_size(f.nrm_fmt), psz = fmt_size(f.pos_fmt), nn = f.nbt ? 3 : 1;
++    const bool direct_mtx = (f.lo & 0x1FF) != 0, nrm3 = f.nbt && f.nidx3 && nrm != 1;
++    const int csz[2] = {col_size(f.col_fmt[0]), col_size(f.col_fmt[1])};
++    struct Tc { int t, n, size; uint32_t mode, fmt; float sc; } tcs[8];
++    int ntc = 0;
++    for (int t = 0; t < 8; ++t) {
++        uint32_t m = f.hi >> (2 * t) & 3;
++        if (m) tcs[ntc++] = {t, f.tc_n[t], f.tc_n[t] * fmt_size(f.tc_fmt[t]), m, f.tc_fmt[t], f.tc_sc[t]};
++    }
++    const uint8_t* const p0 = p;
++    // `out` is zero already (grow): only what a vertex has is written
++    uint8_t* o = reinterpret_cast<uint8_t*>(out);
++    constexpr size_t O_POS = offsetof(GVtx, pos), O_NRM = offsetof(GVtx, nrm), O_BIN = offsetof(GVtx, bin),
++                     O_TAN = offsetof(GVtx, tan), O_TC = offsetof(GVtx, tc), O_COL = offsetof(GVtx, col),
++                     O_MTX = offsetof(GVtx, mtx);
++    const size_t o_nbt[3] = {O_NRM, O_BIN, O_TAN};
++    for (uint32_t k = 0; k < count; ++k, o += sizeof(GVtx)) {
++        if (direct_mtx) { for (int i = 0; i < 9; ++i) o[O_MTX + i] = (f.lo >> i & 1) ? *p++ : f.mtx_default[i]; }
++        else std::memcpy(o + O_MTX, f.mtx_default, 9);
++        if (pos) read_n(fetch(pos, 0, f.pos_n * psz, p), f.pos_fmt, f.pos_sc, f.pos_n, o + O_POS);
++        if (nrm) {
++            if (nrm3) {
++                for (int j = 0; j < 3; ++j) read_n(fetch(nrm, 1, 0, p, (uint32_t)(j * 3 * nsz)), f.nrm_fmt, f.nrm_sc, 3, o + o_nbt[j]);
++            } else {
++                const uint8_t* q = fetch(nrm, 1, 3 * nn * nsz, p);
++                read_n(q, f.nrm_fmt, f.nrm_sc, 3, o + O_NRM);
++                if (nn == 3) {
++                    read_n(q + 3 * nsz, f.nrm_fmt, f.nrm_sc, 3, o + O_BIN);
++                    read_n(q + 6 * nsz, f.nrm_fmt, f.nrm_sc, 3, o + O_TAN);
++                }
++            }
++        }
++        for (int c = 0; c < 2; ++c) {
++            if (col[c]) read_col(fetch(col[c], 2 + c, csz[c], p), f.col_fmt[c], o + O_COL + 4 * c);
++            else std::memset(o + O_COL + 4 * c, 255, 4);         // a missing colour reads as white
++        }
++        for (int i = 0; i < ntc; ++i) {
++            const Tc& t = tcs[i];
++            read_n(fetch(t.mode, 4 + t.t, t.size, p), t.fmt, t.sc, t.n, o + O_TC + 8 * (size_t)t.t);
++        }
++    }
++    static const bool check = std::getenv("WIIKIT_VTXCHECK") != nullptr;
++    if (check) {
++        static std::vector<GVtx> ref;
++        static uint64_t bad = 0, all = 0;
++        ref.resize(count);
++        uint8_t fl = decode_vertices_ref(f, p0, count, ref.data());
++        if (fl != flags || std::memcmp(out, ref.data(), (size_t)count * sizeof(GVtx))) {
++            if (bad++ < 8) rt_log("gx: vertex check: a draw of %u differs (VCD %X %X)", count, f.lo, f.hi);
++        }
++        if (!(++all % 2000000)) rt_log("gx: vertex check: %llu of %llu draws differ", (unsigned long long)bad, (unsigned long long)all);
++    }
++    return flags;
++}
++
+ // ---- BP ----------------------------------------------------------------------------------------
+ void efb_copy(uint32_t v) {
+     if (v >> 14 & 1) {                                 // to the XFB: the frame is done
+@@ -445,7 +533,7 @@ void efb_copy(uint32_t v) {
+     if (v >> 9 & 1) { w = (w + 1) / 2; h = (h + 1) / 2; }
+     uint32_t tpf = v >> 3 & 15, real = tpf / 2 + (tpf & 1) * 8;
+     size_t size = gxtex_size(copy_tex_fmt(real), w, h);
+-    if (mem_ok(dest, size)) copies[dest] = CopyRec{size, hash_mem(host(virt(dest)), size), copy_tex_fmt(real), w, h};
++    if (mem_ok(dest, size)) copies[dest] = CopyRec{size, hash_mem(host(virt(dest)), size), copy_tex_fmt(real), w, h, tex_gen};
+     tex_dirty = 0xFF;
+ }
+ 
+@@ -488,7 +576,7 @@ void xf_load(uint32_t addr, uint32_t n, const uint8_t* src) {
+     if (addr >= 0x1058) return;
+     if (addr + n > 0x1058) n = 0x1058 - addr;
+     for (uint32_t i = 0; i < n; ++i) xf[addr + i] = be32(src + 4 * i);
+-    if (FILE* tf = trace_file()) {
++    if (FILE* tf = tracing() ? trace_file() : nullptr) {
+         std::fprintf(tf, "XF %04X %u:", addr, n);
+         for (uint32_t i = 0; i < n && i < 16; ++i) { float fv; std::memcpy(&fv, &xf[addr + i], 4); std::fprintf(tf, " %08X(%g)", xf[addr + i], fv); }
+         std::fprintf(tf, "\n");
+@@ -501,6 +589,11 @@ void xf_load(uint32_t addr, uint32_t n, const uint8_t* src) {
+     }
+ }
+ 
++// A vertex format as the CP's registers have it, worked out once until they change.
++VtxFmt fmt_kept[8];
++int fmt_kept_size[8];
++uint8_t fmt_known = 0;
++
+ // parse one command at p (n bytes available); returns its length, 0 if incomplete
+ size_t parse(const uint8_t* p, size_t n, bool in_dl);
+ 
+@@ -525,6 +618,7 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
+     case 0x08:
+         if (n < 6) return 0;
+         cp[p[1]] = be32(p + 2);
++        if (p[1] < 0xA0) fmt_known = 0;
+         TRACE("CP %02X %08X\n", p[1], cp[p[1]]);
+         return 6;
+     case 0x10: {
+@@ -556,18 +650,27 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
+     if (op >= 0x80 && op < 0xC0) {
+         if (n < 3) return 0;
+         uint32_t count = (uint32_t)p[1] << 8 | p[2];
+-        VtxFmt f = vtx_fmt(op & 7);
+-        size_t len = 3 + (size_t)count * vertex_size(f);
++        const int fi = op & 7;
++        if (!(fmt_known >> fi & 1)) {
++            fmt_kept[fi] = vtx_fmt(fi);
++            fmt_kept_size[fi] = vertex_size(fmt_kept[fi]);
++            fmt_known |= (uint8_t)(1u << fi);
++        }
++        const VtxFmt& f = fmt_kept[fi];
++        size_t len = 3 + (size_t)count * (size_t)fmt_kept_size[fi];
+         if (n < len) return 0;
+         ++st.draws;
+         st.verts += count;
+         TRACE("DRAW %02X fmt %d n %u%s\n", op & 0xF8, op & 7, count, in_dl ? " (dl)" : "");
+         if (video && count) {
+             if (bp[0xF4] >> 2 & 3) warn_once("Z texture (not drawn), op", bp[0xF4] >> 2 & 3);
+-            if (g_vperf_on) {
++            // WIIKIT_PERF times one draw in 16: the clock costs as much as a small draw
++            static uint32_t nth = 0;
++            const bool timed = g_vperf_on && !(++nth & 15);
++            if (timed) {
+                 auto t0 = std::chrono::steady_clock::now();
+                 sync_textures();
+-                g_vperf.tex += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
++                g_vperf.tex += 16 * (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+             } else {
+                 sync_textures();
+             }
+@@ -584,10 +687,10 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
+             put<uint32_t>(count);
+             GVtx* out = reinterpret_cast<GVtx*>(grow(count * sizeof(GVtx)));
+             uint8_t fl;
+-            if (g_vperf_on) {
++            if (timed) {
+                 auto t0 = std::chrono::steady_clock::now();
+                 fl = decode_vertices(f, p + 3, count, out);
+-                g_vperf.vtx += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
++                g_vperf.vtx += 16 * (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+             } else {
+                 fl = decode_vertices(f, p + 3, count, out);
+             }
+@@ -613,6 +716,16 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
+ 
+ void feed(const uint8_t* b, int n) {
+     if (desync) return;
++    if (stream.empty()) {                              // the usual case: whole commands, parsed where they are
++        size_t off = 0, len = (size_t)n;
++        while (off < len) {
++            size_t k = parse(b + off, len - off, false);
++            if (!k) { --st.cmds; break; }
++            off += k;
++        }
++        if (off < len && !desync) stream.assign(b + off, b + len);
++        return;
++    }
+     stream.insert(stream.end(), b, b + n);
+     size_t off = 0;
+     while (off < stream.size()) {
+@@ -627,7 +740,7 @@ void feed(const uint8_t* b, int n) {
+ 
+ static void submit_record(bool may_keep);
+ 
+-void gx_trace_next_frame() { trace_next = true; }
++void gx_trace_next_frame() { trace_asked = true; trace_next = true; }
+ 
+ // The EFB as the CPU reads it: 0xC8000000 | y << 12 | x << 2, bit 22 for Z
+ // (GXPeekARGB, GXPeekZ; a game reads the picture's brightness so). The
+@@ -715,7 +828,7 @@ bool gx_copy_to_ram(uint32_t addr) {
+     hw_run_locked([&] {
+         std::memcpy(host(virt(addr)), out.data(), out.size());
+         auto c = copies.find(addr);                          // the GPU's copy still stands for these bytes
+-        if (c != copies.end()) c->second.hash = hash_mem(host(virt(addr)), c->second.size);
++        if (c != copies.end()) { c->second.hash = hash_mem(host(virt(addr)), c->second.size); c->second.gen = tex_gen; }
+     });
+     return true;
+ }
+@@ -780,7 +893,12 @@ static void gp_run() {
+ 
+ void gx_pipe_burst(const uint8_t* b, int n) {
+     uint32_t at = pi_wptr_addr();
+-    for (int i = 0; i < n; ++i) {
++    const uint32_t end = pi_end & PI_ADDR;
++    const bool wraps = pi_end && at < end && at + (uint32_t)n >= end;
++    if (!wraps && mem_ok(at, (size_t)n)) {             // the usual case: no wrap inside the burst
++        std::memcpy(host(virt(at)), b, (size_t)n);
++        pi_wptr = (pi_wptr & PI_WRAP) | (at + (uint32_t)n);
++    } else for (int i = 0; i < n; ++i) {
+         uint32_t a = pi_wptr & PI_ADDR;
+         *host(virt(a)) = b[i];
+         ++a;
 diff --git i/runtime/gxshader.cpp w/runtime/gxshader.cpp
 index e2519e6..207b938 100644
 --- i/runtime/gxshader.cpp
@@ -374,7 +708,7 @@ index e2519e6..207b938 100644
      // driver and to the shader cache (debugging: a first run's links, where
      // the driver's own cache has seen them all)
 diff --git i/runtime/hw.cpp w/runtime/hw.cpp
-index fbd8e9f..e5135ed 100644
+index fbd8e9f..706d4d2 100644
 --- i/runtime/hw.cpp
 +++ w/runtime/hw.cpp
 @@ -276,7 +276,14 @@ PPCFunc orig_AIDHandler;
@@ -401,6 +735,31 @@ index fbd8e9f..e5135ed 100644
      bool fresh = ai_frame_ready();
      ai_frames_then = dsp_frames;
      if (fresh) audio_play(host(virt(addr)), (uint32_t)bytes / 4, rate);
+@@ -850,7 +859,11 @@ void ppc_wpar_write(uint32_t) { gathered = 0; }
+ 
+ void ppc_mmio_write(uint32_t a, uint32_t v, int size) {
+     if ((a & 0xFFFFF000u) == 0xCC008000u) {
+-        for (int i = 0; i < size; ++i) gather[gathered++] = (uint8_t)(v >> (8 * (size - 1 - i)));
++        if (size == 4) {
++            const uint8_t be[4] = {(uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
++            std::memcpy(gather + gathered, be, 4);
++            gathered += 4;
++        } else for (int i = 0; i < size; ++i) gather[gathered++] = (uint8_t)(v >> (8 * (size - 1 - i)));
+         if (gathered >= 32) {
+             {
+                 std::lock_guard<std::recursive_mutex> lk(g_hw);
+@@ -1012,7 +1025,10 @@ void hw_run_locked(const std::function<void()>& fn) {
+ std::chrono::nanoseconds hw_vi_field_period() {
+     std::lock_guard<std::recursive_mutex> lk(g_hw);
+     ViTiming t = vi_timing();
+-    return std::chrono::nanoseconds((int64_t)(t.halflines * (double)t.hlw / t.sample_hz * 1e9));
++    // WIIKIT_HZ=N (debugging): retraces N times a second instead. A game that steps once
++    // a retrace then runs N/60 times as fast: what a port must put right to draw more frames.
++    static const double k = std::getenv("WIIKIT_HZ") ? 59.94 / std::max(1.0, std::atof(std::getenv("WIIKIT_HZ"))) : 1;
++    return std::chrono::nanoseconds((int64_t)(k * t.halflines * (double)t.hlw / t.sample_hz * 1e9));
+ }
+ 
+ uint8_t aram_read(uint32_t addr) {
 diff --git i/runtime/ios.cpp w/runtime/ios.cpp
 index d01a105..b1c3418 100644
 --- i/runtime/ios.cpp
