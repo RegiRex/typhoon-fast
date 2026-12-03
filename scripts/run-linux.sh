@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Start the native build and record the session, so it can be looked at later.
+# Show the settings menu, start the game and record the session, so it can be looked at later.
+# MENU=0 skips the menu and plays with the settings of the last time.
 # Extra arguments go to wiiboot. F11 fullscreen. A gamepad acts as the Classic Controller.
 #
 # Each run gets a folder, sessions/<date_time>/ (not in git, never uploaded):
@@ -15,6 +16,7 @@ IMAGE="$(cat ../extract/image.txt)"
 [ -f "$IMAGE" ] || { echo "The disc image is not at $IMAGE any more. Run scripts/build-linux.sh with its new path."; exit 1; }
 GAME=(../recomp-build/wiiboot ../extract --image "$IMAGE" --symbols ../recomp/symbols.tsv
       --nand ../nand --fonts ../fonts --shader-list ../../tools/shaderlist.txt)
+[ "${MENU:-1}" = 0 ] && GAME+=(--settings) || GAME+=(--menu)
 if [ "${RECORD:-1}" = 0 ]; then exec "${GAME[@]}" "$@"; fi
 
 OUT="$ROOT/sessions/$(date +%Y-%m-%d_%H%M%S)"
@@ -31,6 +33,8 @@ shrink() {
 SHRINKER=$!
 finish() {
     kill "$SHRINKER" 2>/dev/null || true
+    # the menu was closed without playing: nothing to keep
+    grep -q 'wiiboot: ' "$OUT/game.log" 2>/dev/null || { rm -f "$OUT/game.log"; rmdir "$OUT/frames" "$OUT"; return; }
     shrink || true
     cp ../nand/title/00010000/534c5345/data/savedata.dat "$OUT/" 2>/dev/null || true
     echo "Session recorded in $OUT"

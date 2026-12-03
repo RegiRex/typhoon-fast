@@ -28,11 +28,13 @@ git -C "$PORT" fetch -q origin
 git -C "$PORT" checkout -q "$PORT_REV"
 git -C "$PORT" submodule update -q --init --recursive
 
-# Our changes to the runtime: OpenGL ES (Android) and reading the disc image directly.
-PATCH="$ROOT/patches/wiikit-android-and-image.patch"
-if ! git -C "$PORT/wiikit" apply --reverse --check "$PATCH" 2>/dev/null; then
-    git -C "$PORT/wiikit" apply "$PATCH"
-fi
+# Our changes: to the runtime (OpenGL ES, reading the disc image directly, the settings menu),
+# and to the port (the game's blur effects as settings).
+apply() {   # apply DIR PATCH
+    git -C "$1" apply --reverse --check "$2" 2>/dev/null || git -C "$1" apply "$2"
+}
+apply "$PORT/wiikit" "$ROOT/patches/wiikit-android-and-image.patch"
+apply "$PORT" "$ROOT/patches/port-effects.patch"
 
 # A private Python with the two helpers the tools want: pycryptodome makes
 # disc decryption fast (pure Python is ~0.5 MB/s), ninja runs the C++ build.

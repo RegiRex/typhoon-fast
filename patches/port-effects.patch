@@ -1,0 +1,66 @@
+diff --git i/tools/names-manual.tsv w/tools/names-manual.tsv
+index a71ab5c..a9949a2 100644
+--- i/tools/names-manual.tsv
++++ w/tools/names-manual.tsv
+@@ -61,3 +61,5 @@ addr	name	evidence
+ 80609670	__AXOutNewFrame	sends BABE0080 and the command list's address to the DSP (8061055x, DSPSendMailToDSP/DSPCheckMailToDSP)
+ 800D7278	atnTex_Composite	composes an equipment texture with the GP (atn::TextureComposite: the strings near its callers), GXCopyTex to RAM as RGBA8, GXSetDrawDone/GXWaitDrawDone, then atnTex_Unswizzle (800C0FBC) on the copy and atnTex_CompressCopy (800D6E48)
+ 806140C0	GXDrawDone	writes BP 0x45 (PE_DONE) through the pipe, pads with eight zero words, GXFlush (805EAA00), then sleeps on the draw-done queue (-0x5620(r13)) until the PE finish interrupt sets -0x5618(r13); with the SDK's other GX functions, between GXPokeBlendMode's neighbours
++800A9558	atnPostFx_Queue	TheLastStoryDecomp: atn::PostFxManager::fn_800A9558, queues a frame's post effects
++800AFFEC	atnPostFx_MotionBlur	TheLastStoryDecomp: atn::PostFxMotionBlur::vf10, draws the motion blur
+diff --git i/tools/tls-hooks.txt w/tools/tls-hooks.txt
+index c29a462..0f44791 100644
+--- i/tools/tls-hooks.txt
++++ w/tools/tls-hooks.txt
+@@ -6,3 +6,5 @@ atnGfx_PreRetrace
+ atnGfx_PostRetrace
+ atnTex_Unswizzle
+ atnTex_Composite
++atnPostFx_Queue
++atnPostFx_MotionBlur
+diff --git i/tools/tls.cpp w/tools/tls.cpp
+index eb4c0ae..da7fbb7 100644
+--- i/tools/tls.cpp
++++ w/tools/tls.cpp
+@@ -3,6 +3,7 @@
+ // Linked into wiiboot by tls.cmake; the functions it replaces are listed in
+ // tls-hooks.txt, which the recompiler takes with --hooks. What belongs here
+ // is what only this game needs.
++#include "menu.h"
+ #include "rt.h"
+ #include <atomic>
+ #include <chrono>
+@@ -115,7 +116,33 @@ void unswizzle(PPCContext& c) {                       // (data, format, w, h)
+     o_unswizzle(c);
+ }
+ 
++// The game's own blurs, off if the player says so (the launch menu). Each
++// frame the engine queues the effects its render settings ask for (a global
++// pointer to them; Bloom at +0x54, Dof at +0xD4, each starting with its
++// enabled flag). A flag is cleared for that moment only, as events save and
++// restore them. The motion blur is always queued: its drawing is left out.
++MenuAdd m_dof({"focus_blur", "Focus blur", "The game blurs what the camera is not focused on (depth of field).",
++               {{"on", "On (Wii)"}, {"off", "Off"}}, "on"});
++MenuAdd m_motion({"motion_blur", "Motion blur", "The game blends earlier pictures into fast scenes.",
++                  {{"on", "On (Wii)"}, {"off", "Off"}}, "on"});
++MenuAdd m_bloom({"glow", "Glow", "The soft light around bright things (bloom).", {{"on", "On (Wii)"}, {"off", "Off"}}, "on"});
++constexpr uint32_t kRenderConfig = 0x8087EFA8;
++PPCFunc o_queue;
++bool no_dof, no_bloom;
++void queue_effects(PPCContext& c) {
++    uint32_t config = ld32(kRenderConfig), bloom = ld32(config + 0x54), dof = ld32(config + 0xD4);
++    if (no_bloom) st32(config + 0x54, 0);
++    if (no_dof) st32(config + 0xD4, 0);
++    o_queue(c);
++    st32(config + 0x54, bloom);
++    st32(config + 0xD4, dof);
++}
++
+ void install() {
++    no_dof = menu_value("focus_blur") == "off";
++    no_bloom = menu_value("glow") == "off";
++    if (no_dof || no_bloom) o_queue = ppc_hook("atnPostFx_Queue", queue_effects);
++    if (menu_value("motion_blur") == "off") ppc_hook("atnPostFx_MotionBlur", [](PPCContext&) {});
+     o_unswizzle = ppc_hook("atnTex_Unswizzle", unswizzle);
+     o_swap = ppc_hook("atnGfx_SwapFrame", swap_frame);
+     o_post = ppc_hook("atnGfx_PostRetrace", post_retrace);

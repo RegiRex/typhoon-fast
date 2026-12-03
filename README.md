@@ -43,6 +43,26 @@ Later rebuilds: `scripts/build-linux.sh` with no argument. Keys: a gamepad
 is the Classic Controller; the keyboard map is written to
 `upstream/pc-thelaststory/build/keys.txt` on first run; F11 fullscreen.
 
+## Settings menu
+
+`scripts/run-linux.sh` opens a menu first: internal resolution, graphics card,
+full screen, anisotropic filtering, and the game's own focus blur, motion blur
+and glow. Keyboard, mouse or gamepad. The choices are kept; `MENU=0` skips the
+menu and uses them. The menu is part of the runtime (`wiiboot --menu`), so other
+games built on wiikit and the Android app can use it too; a game adds its own
+settings with `MenuAdd`.
+
+The Wii's deflicker filter (the soft look of its video output) is never applied:
+the game asks for it on every frame and the renderer ignores the request.
+
+Scripted test, Chapter 1, 30 fps game, 2026-12-03 (the renderer has 33 ms a frame):
+
+| Graphics card | Resolution | Speed | Renderer's work a frame |
+|---|---|---|---|
+| Built-in AMD | 2x | 30 fps | 14 ms |
+| Built-in AMD | 4x | 30 fps | 33 ms (no room left) |
+| NVIDIA RTX 3080 | 4x | 30 fps | 10 ms |
+
 ## Recorded sessions
 
 `scripts/run-linux.sh` records each run in `sessions/<date_time>/` (local
