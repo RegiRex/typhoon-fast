@@ -3,21 +3,25 @@
 Built with wiikit, the same tool as The Last Story, straight from the .wbfs
 (no ISO conversion). `pandora-tower/build.sh "<disc>.wbfs"`, then `pandora-tower/run.sh`.
 
-Tested 2026-12-02 (AMD renoir, Mesa, x2 resolution), muted, with scripted
-button presses: title, menus, saving and loading, the opening movie and the
-first tower, mostly at 30 fps. Played by hand the same evening: it works,
-but gameplay has many dropped frames.
+Runs at 60 fps (the Wii drew 30; the game always updated 60 times a second, so
+its speed is the same). Measured 2026-12-03 at 1080p with the hero running
+around the Observatory for 40 s, no window and no sound: 59.5 fps on an RTX
+3080 Laptop, 58.4 on the Ryzen 5900HX's built-in graphics. `PANDORA_FPS=30` is the
+Wii's rate. Places not visited before can still pause briefly while their
+shaders are made; `shaderlist.txt` has the ones met so far.
 
 - `names.tsv`: where Nintendo's library functions are in this executable (names
   and addresses only). Made by `kin_names.py`, which matched them against The
   Last Story and Xenoblade Chronicles (names from xbret/xenoblade, CC0).
-- `pandora.cpp`: reports a Classic Controller, and sets the disc speed.
-- `wiikit-sound-and-disc.patch`, two fixes to wiikit (MIT):
+- `pandora.cpp`: reports a Classic Controller, draws at 60 fps, and sets the disc speed.
+- `wiikit-pandora.patch`, fixes to wiikit (MIT):
   - Movies played at 2 fps: the movie player sends sound straight to the audio
     output, and wiikit waited 50 ms per block for a mix that never came.
   - Crash entering the first tower when disc reads are instant (2 of 2 runs).
     With reads taking a real drive's time it did not happen (3 of 3 runs). The
     cause inside the game is not known. `WIIKIT_DISC_SPEED` (MB/s, default 8).
+  - Frame drops in play: settings the Wii's graphics chip was not using still made
+    a new shader each time. 4143 listed shaders were 554 different ones.
 
 Not used: RecompPort/pandora-tower-pc. Its repo holds only a README, and the
 source comes in release archives. The README says MIT, but there is no licence

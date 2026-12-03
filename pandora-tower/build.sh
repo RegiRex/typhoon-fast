@@ -19,7 +19,9 @@ mkdir -p "$WORK/build"/{fonts,nand,run1}; cd "$WORK"
 if [ ! -d wiikit ]; then
     git clone -q --no-hardlinks "$FAST/upstream/pc-thelaststory/wiikit" wiikit
     git -C wiikit checkout -q "$WIIKIT_REV"
-    git -C wiikit apply "$FAST/patches/wiikit-android-and-image.patch" "$HERE/wiikit-sound-and-disc.patch"
+    # the shared patch as it was when this one was made on top of it
+    git -C "$FAST" show 9a2f8d1d:patches/wiikit-android-and-image.patch | git -C wiikit apply
+    git -C wiikit apply "$HERE/wiikit-pandora.patch"
 fi
 cp -n "$FAST"/.cache/dolphin-data/GC/* build/fonts/ || true
 [ $# -lt 1 ] || python "$FAST/tools/prepare_disc.py" "$1" build/extract
@@ -27,6 +29,6 @@ echo "bdbd1e9153220a3a0b092f8319127f59093d3c16  build/extract/sys/main.dol" | sh
     { echo "Not the North American version these names were made for."; exit 1; }
 python -m wiikit.recomp build/extract/sys/main.dol --out build/recomp --symbols "$HERE/names.tsv"
 cmake -S build/recomp -B build/recomp-build -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE=-O1 -DWIIKIT_EXTRA="$HERE/pandora.cmake"
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O2 -march=native -ffp-contract=off" -DWIIKIT_EXTRA="$HERE/pandora.cmake"
 ninja -C build/recomp-build
 echo "Run: $HERE/run.sh"

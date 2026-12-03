@@ -1,0 +1,295 @@
+diff --git i/runtime/gxshader.cpp w/runtime/gxshader.cpp
+index e2519e6..2f9404f 100644
+--- i/runtime/gxshader.cpp
++++ w/runtime/gxshader.cpp
+@@ -16,6 +16,7 @@
+ #include <cstdarg>
+ #include <cstdlib>
+ #include <cstdio>
++#include <cstring>
+ #include <string>
+ 
+ namespace {
+@@ -403,6 +404,27 @@ std::string fragment_shader(const uint32_t* bp) {
+     return s;
+ }
+ 
++// The registers the fragment shader reads by half or by field (the konst
++// selectors and swap tables, the TEV order, the indirect order), without what
++// this configuration does not use. Games leave old values there, and each
++// would be a program of its own: Pandora's Tower had 4143 listed, 554 of them
++// different.
++void canonical(const uint32_t* bp, uint32_t order[8], uint32_t& ind, uint32_t sel[8]) {
++    uint32_t gen = bp[0x00], ntev = (gen >> 10 & 15) + 1, nind = gen >> 16 & 7, tables = 0;
++    for (uint32_t i = 0; i < 8; ++i) { order[i] = bp[0x28 + i]; sel[i] = 0; }
++    if (ntev & 1) order[ntev / 2] &= 0xFFF;
++    ind = nind >= 4 ? bp[0x27] & 0xFFFFFF : bp[0x27] & ((1u << (6 * nind)) - 1);
++    for (uint32_t st = 0; st < ntev; ++st) {
++        uint32_t c = bp[0xC0 + 2 * st], a = bp[0xC1 + 2 * st], tref = order[st / 2] >> (12 * (st & 1)), m = 0;
++        if ((tref >> 7 & 7) < 2) tables |= 1u << (a & 3);              // the rasterized colour's swap table
++        if (tref >> 6 & 1) tables |= 1u << (a >> 2 & 3);               // the texture's
++        for (int k = 0; k < 16; k += 4) if ((c >> k & 15) == 14) m |= 31u << 4;
++        for (int k = 4; k < 16; k += 3) if ((a >> k & 7) == 6) m |= 31u << 9;
++        sel[st / 2] |= bp[0xF6 + st / 2] & m << (10 * (st & 1));
++    }
++    for (uint32_t i = 0; i < 8; ++i) if (tables >> (i / 2) & 1) sel[i] |= bp[0xF6 + i] & 15;
++}
++
+ }  // namespace
+ 
+ // The registers that change the generated code, each masked to the bits the
+@@ -427,10 +449,12 @@ int gx_shader_regs(const uint32_t* bp, const uint32_t* xf, uint8_t vflags, GxSha
+         B(0xC1 + 2 * s, bp[0xC1 + 2 * s]);
+         B(0x10 + s, bp[0x10 + s]);
+     }
+-    for (uint32_t i = 0; i < (ntev + 1) / 2; ++i) B(0x28 + i, bp[0x28 + i]);
+-    for (uint32_t i = 0; i < 8; ++i) B(0xF6 + i, bp[0xF6 + i]);
++    uint32_t order[8], ind, sel[8];
++    canonical(bp, order, ind, sel);
++    for (uint32_t i = 0; i < (ntev + 1) / 2; ++i) B(0x28 + i, order[i]);
++    for (uint32_t i = 0; i < 8; ++i) B(0xF6 + i, sel[i]);
+     B(0xF3, bp[0xF3] & 0xFFFF0000);
+-    B(0x27, bp[0x27]);
++    B(0x27, ind);
+     B(0x42, bp[0x42] & 0x100);
+     if (bp[0xF1] >> 21 & 7) { B(0xF1, bp[0xF1] & 0xF00000); B(0xE8, bp[0xE8] & 0x400); }   // fog
+     else B(0xF1, 0);
+@@ -451,8 +475,14 @@ std::string gx_shader_key(const uint32_t* bp, const uint32_t* xf, uint8_t vflags
+ }
+ 
+ void gx_shader_gen(const uint32_t* bp, const uint32_t* xf, uint8_t vflags, std::string& vs, std::string& fs) {
++    uint32_t b[0x100], order[8], ind, sel[8];
++    std::memcpy(b, bp, sizeof b);
++    canonical(bp, order, ind, sel);
++    std::memcpy(b + 0x28, order, sizeof order);
++    std::memcpy(b + 0xF6, sel, sizeof sel);
++    b[0x27] = ind;
+     vs = vertex_shader(xf, vflags);
+-    fs = fragment_shader(bp);
++    fs = fragment_shader(b);
+     // WIIKIT_SHADERSALT=word: a comment in every program, new code to the
+     // driver and to the shader cache (debugging: a first run's links, where
+     // the driver's own cache has seen them all)
+diff --git i/runtime/hw.cpp w/runtime/hw.cpp
+index fbd8e9f..e5135ed 100644
+--- i/runtime/hw.cpp
++++ w/runtime/hw.cpp
+@@ -276,7 +276,14 @@ PPCFunc orig_AIDHandler;
+ // interrupt for it: AX marks the DSP free there, and at an AI interrupt that
+ // comes first it skips the frame (on the console the DSP is done long before
+ // the next block, never so).
++// A game can take the AI for itself and queue its own samples, with AX silent
++// (Pandora's Tower's movies: the picture follows that sound). The guest then
++// answers each AI interrupt, and no frame is mixed: after three such blocks
++// in a row the blocks are the game's own, ready once it has answered.
++int ai_own_blocks = 0;
++bool ai_answered() { return aid_acked >= dbg_aid_raised; }
+ bool ai_frame_ready() {
++    if (ai_own_blocks >= 3 && dsp_frames == ai_frames_then) return ai_answered();
+     return dsp_ucode != Ucode::AX || (dsp_frames != ai_frames_then && !(dsp_cr & DSP_DSPINT));
+ }
+ void ai_dma_block() {                                // a block starts: its samples play, interrupt
+@@ -289,6 +296,8 @@ void ai_dma_block() {                                // a block starts: its samp
+     // AI would play the previous frame again, a 3 ms buzz: such a block is
+     // not played.
+     static uint64_t stale = 0;
++    if (dsp_frames != ai_frames_then) ai_own_blocks = 0;
++    else if (dsp_ucode == Ucode::AX && ai_answered()) ++ai_own_blocks;
+     bool fresh = ai_frame_ready();
+     ai_frames_then = dsp_frames;
+     if (fresh) audio_play(host(virt(addr)), (uint32_t)bytes / 4, rate);
+diff --git i/runtime/ios.cpp w/runtime/ios.cpp
+index d01a105..b1c3418 100644
+--- i/runtime/ios.cpp
++++ w/runtime/ios.cpp
+@@ -54,7 +54,16 @@ struct Ctrl {
+ uint32_t ppc_msg = 0, arm_msg = 0, irq_flags = 0, irq_mask = IRQ_IPC;
+ using Clock = std::chrono::steady_clock;
+ constexpr auto kReplyLatency = std::chrono::microseconds(50);
+-struct Reply { uint32_t addr; Clock::time_point due; };
++// A disc read takes the drive's time when WIIKIT_DISC_SPEED (MB/s) is set: its
++// reply is then not hurried when the processor idles, and answers to other
++// devices pass it. Unset or 0: at once, as before.
++struct Reply { uint32_t addr; Clock::time_point due; bool held = false; };
++Clock::duration g_read_time{0};                       // of the read just carried out
++Clock::duration disc_time(uint32_t len) {
++    static const double mbs = [] { const char* e = std::getenv("WIIKIT_DISC_SPEED"); return e ? std::atof(e) : 0.0; }();
++    if (mbs <= 0) return Clock::duration{0};
++    return std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(len / (mbs * 1e6) + 0.002));
++}
+ std::deque<uint32_t> requests;
+ std::deque<Reply> replies;
+ 
+@@ -134,6 +143,7 @@ struct DI : Device {
+             uint64_t off = (uint64_t)rd32(in + 8) << 2;
+             if (len > out_len) len = out_len;
+             disc_read(off, host(out), len);
++            g_read_time = disc_time(len);
+             return 1;
+         }
+         case 0x7A: case 0x95: case 0x96:              // cover, status, control registers
+@@ -398,7 +408,9 @@ void reply(uint32_t addr, int32_t result) {
+     wr32(addr, 8);
+     wr32(addr + 4, (uint32_t)result);
+     wr32(addr + 8, cmd);
+-    replies.push_back({addr, Clock::now() + kReplyLatency});
++    bool held = g_read_time.count() > 0;
++    replies.push_back({addr, Clock::now() + std::max<Clock::duration>(kReplyLatency, g_read_time), held});
++    g_read_time = Clock::duration{0};
+ }
+ 
+ int32_t execute(uint32_t addr) {
+@@ -467,9 +479,10 @@ void update() {
+         if (r != PENDING) reply(addr, r);
+         return;
+     }
+-    if (!replies.empty() && ready() && Clock::now() >= replies.front().due) {
+-        arm_msg = replies.front().addr & 0x7FFFFFFFu; // physical
+-        replies.pop_front();
++    auto first = std::min_element(replies.begin(), replies.end(), [](const Reply& a, const Reply& b) { return a.due < b.due; });
++    if (first != replies.end() && ready() && Clock::now() >= first->due) {
++        arm_msg = first->addr & 0x7FFFFFFFu;          // physical
++        replies.erase(first);
+         ctrl.y1 = true;
+         update_irq();
+     }
+@@ -520,13 +533,15 @@ uint32_t ios_ipc_read(uint32_t reg) {
+ 
+ void ios_idle() {
+     auto now = Clock::now();
+-    for (Reply& r : replies) r.due = std::min(r.due, now);
++    for (Reply& r : replies) if (!r.held) r.due = std::min(r.due, now);
+     update();
+ }
+ 
+ Clock::time_point ios_tick() {
+     update();
+-    return replies.empty() ? Clock::time_point::max() : replies.front().due;
++    auto due = Clock::time_point::max();
++    for (Reply& r : replies) due = std::min(due, r.due);
++    return due;
+ }
+ 
+ void ios_irq_flag_clear(uint32_t v) {
+diff --git i/runtime/ppc.h w/runtime/ppc.h
+index 99351d5..fce3565 100644
+--- i/runtime/ppc.h
++++ w/runtime/ppc.h
+@@ -277,14 +277,25 @@ static inline void ps_quant(uint32_t type, int scale, uint32_t ea, double v, int
+     }
+ }
+ static inline int gqr_scale(uint32_t s6) { return (int)(s6 & 0x20 ? s6 | ~0x3Fu : s6); }
+-static inline void psq_load(PPCContext& c, int d, uint32_t ea, int w, int i) {
++// Plain floats, nearly every one of them, go inline; the packed types through a call.
++[[gnu::noinline, maybe_unused]] static void psq_load_packed(PPCContext& c, int d, uint32_t ea, int w, int i) {
+     uint32_t g = c.gqr[i], type = g >> 16 & 7; int scale = gqr_scale(g >> 24 & 0x3F), sz;
+     c.f[d] = ps_dequant(type, scale, ea, &sz);
+     c.ps1[d] = w ? 1.0 : ps_dequant(type, scale, ea + sz, &sz);
+ }
+-static inline void psq_store(PPCContext& c, int s, uint32_t ea, int w, int i) {
++static inline void psq_load(PPCContext& c, int d, uint32_t ea, int w, int i) {
++    if ((c.gqr[i] >> 16 & 7) >= 4) [[unlikely]] { psq_load_packed(c, d, ea, w, i); return; }
++    c.f[d] = (double)as_f32(ld32(ea));
++    c.ps1[d] = w ? 1.0 : (double)as_f32(ld32(ea + 4));
++}
++[[gnu::noinline, maybe_unused]] static void psq_store_packed(PPCContext& c, int s, uint32_t ea, int w, int i) {
+     uint32_t g = c.gqr[i], type = g & 7; int scale = gqr_scale(g >> 8 & 0x3F), sz;
+     ps_quant(type, scale, ea, c.f[s], &sz);
+     if (!w) ps_quant(type, scale, ea + sz, c.ps1[s], &sz);
+ }
++static inline void psq_store(PPCContext& c, int s, uint32_t ea, int w, int i) {
++    if ((c.gqr[i] & 7) >= 4) [[unlikely]] { psq_store_packed(c, s, ea, w, i); return; }
++    st32(ea, as_u32((float)c.f[s]));
++    if (!w) st32(ea + 4, as_u32((float)c.ps1[s]));
++}
+ static inline void ps_set(PPCContext& c, int d, double a, double b) { c.f[d] = rs(a); c.ps1[d] = rs(b); }
+diff --git i/runtime/video.cpp w/runtime/video.cpp
+index 7b3185a..8e72eb9 100644
+--- i/runtime/video.cpp
++++ w/runtime/video.cpp
+@@ -334,6 +334,25 @@ void efb_clear(int x, int y, int w, int h) {
+ // before each EFB copy, and every WIIKIT_EFBDUMP_EVERY draws (debugging)
+ long efb_dump_frame = std::getenv("WIIKIT_EFBDUMP") ? std::atol(std::getenv("WIIKIT_EFBDUMP")) : -1;
+ long efb_dump_every = std::getenv("WIIKIT_EFBDUMP_EVERY") ? std::atol(std::getenv("WIIKIT_EFBDUMP_EVERY")) : 0;
++uint64_t frame_exec_ns = 0;                           // the renderer, executing records
++// WIIKIT_PERF=1: each frame that comes late (a 30 fps game's is 33 ms), and
++// how much of it the renderer spent getting programs and executing records.
++double link_ms = 0;                                   // since the last frame
++void late_frame() {
++    if (!g_vperf_on) return;
++    static auto last = Clock::now();
++    static uint64_t drawn = 0;
++    auto now = Clock::now();
++    double ms = std::chrono::duration<double, std::milli>(now - last).count();
++    uint64_t d = frame_exec_ns;
++    if (ms > 42 && cnt.frames > 1)
++        rt_log("late: frame %llu took %.0f ms; programs %.0f ms, renderer %.0f ms", (unsigned long long)cnt.frames, ms, link_ms,
++               (double)(d - drawn) / 1e6);
++    last = now;
++    drawn = d;
++    link_ms = 0;
++}
++
+ bool efb_dumping() { return (long)cnt.frames == efb_dump_frame; }
+ void efb_dump(const char* tag) {
+     static int k = 0;
+@@ -362,6 +381,7 @@ void efb_copy(uint32_t v) {
+                                GL_COLOR_BUFFER_BIT, GL_NEAREST);
+         last_xfb = dest;
+         ++cnt.frames;
++        late_frame();
+     } else {                                                     // to a texture
+         bool half = v >> 9 & 1;
+         int tw = half ? (w + 1) / 2 : w, th = half ? (h + 1) / 2 : h;
+@@ -417,6 +437,7 @@ struct Warm { std::string vs, fs; uint64_t hash; Linking l; bool started = false
+ std::unordered_map<std::string, Warm> warming;     // by source: listed, not linked yet
+ std::deque<std::string> warm_order;                // sources to start, in the list's order
+ std::unordered_set<uint64_t> listed;               // sources (source_hash) already in a list
++std::deque<std::pair<std::string, uint64_t>> preload;   // in the cache: to load before a draw needs them
+ int warm_running = 0, warm_total = 0, warm_done = 0;
+ Clock::time_point warm_t0;
+ 
+@@ -497,7 +518,10 @@ void warm_read(const std::string& path) {
+         std::string source = w.vs + '\0' + w.fs;
+         w.hash = source_hash(source);
+         if (!listed.insert(w.hash).second) continue;              // in a list already
+-        if (std::filesystem::exists(cache_path(w.hash))) continue;  // the cache has it
++        if (std::filesystem::exists(cache_path(w.hash))) {          // the cache has it: loaded early too (warm_poll)
++            preload.push_back({std::move(source), w.hash});
++            continue;
++        }
+         warm_order.push_back(source);
+         warming.emplace(std::move(source), std::move(w));
+         ++queued;
+@@ -531,6 +555,15 @@ void warm_start() {
+ 
+ // once per turn of the renderer's loop: start a few, finish the ready ones
+ void warm_poll() {
++    if (!preload.empty()) {                                     // a couple of ms a turn
++        auto t = Clock::now();
++        while (!preload.empty() && Clock::now() - t < std::chrono::milliseconds(2)) {
++            auto [source, hash] = std::move(preload.front());
++            preload.pop_front();
++            if (programs_by_source.count(source)) continue;
++            if (GLuint p = load_program(hash)) programs_by_source.emplace(std::move(source), p);
++        }
++    }
+     if (!warm_total) return;
+     constexpr int RUNNING = 16, STARTS = 4;
+     for (int k = 0; k < STARTS && warm_running < RUNNING && !warm_order.empty();) {
+@@ -593,6 +626,7 @@ GLuint program_for(uint8_t vflags) {
+         save_program(p, hash);
+     }
+     double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
++    link_ms += ms;
+     if (tell && ms >= 20) rt_log("video: program %llu %s in %.1f ms", (unsigned long long)cnt.programs, how, ms);
+     list_add(vflags, source, hash);
+     programs_by_source.emplace(std::move(source), p);
+@@ -1830,6 +1864,7 @@ void video_run(const char* title) {
+             if (c.readback) { if (c.copy) copy_readback(c.copy); else efb_readback(); busy = true; continue; }
+             auto te = Clock::now();
+             exec(c.data);
++            frame_exec_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - te).count();
+             if (g_vperf_on) g_vperf.draw += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - te).count();
+             {
+                 std::lock_guard<std::mutex> lk(qmx);
