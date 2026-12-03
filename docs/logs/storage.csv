@@ -1,3 +1,4 @@
 date,total_mb,game_files_mb,android_tools_mb,sessions_mb,builds_and_other_mb,disk_free_mb,note
 2026-12-02,8007,4836,2590,9,572,77424,Android build tools installed (5417 MB before)
 2026-12-02,3188,9,2589,9,581,82151,game read from the .wbfs; 4.8 GB extracted copy removed
+2026-12-02,3482,9,2589,9,875,81966,first Android app built

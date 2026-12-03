@@ -56,3 +56,11 @@ save. `RECORD=0 scripts/run-linux.sh` plays without recording.
     tools/     dol_id.py (which release a main.dol is), na_vs_pal.py
     docs/      notes; docs/logs/ one row per test run
     upstream/  (not in git) pc-thelaststory with wiikit inside, and the build
+
+## Android (first build, not yet run on a device)
+
+    scripts/build-android.sh        # after scripts/build-linux.sh; gives build/android/the-last-story.apk
+
+Uses OpenGL ES. The app finds the .wbfs on the device or its SD card by the disc's own ID and reads it directly.
+The APK contains code made from the disc, so it is for your own devices and is never uploaded.
+Saves and the log (`game.log`) are in `Android/data/io.github.regirex.typhoon/files/` on the device.
