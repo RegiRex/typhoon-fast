@@ -7,8 +7,22 @@ Runs at 60 fps (the Wii drew 30; the game always updated 60 times a second, so
 its speed is the same). Measured 2026-12-03 at 1080p with the hero running
 around the Observatory for 40 s, no window and no sound: 59.5 fps on an RTX
 3080 Laptop, 58.4 on the Ryzen 5900HX's built-in graphics. `PANDORA_FPS=30` is the
-Wii's rate. Places not visited before can still pause briefly while their
-shaders are made; `shaderlist.txt` has the ones met so far.
+Wii's rate.
+
+**Prepare every shader before playing:** `pandora-tower/run.sh --prepare-shaders`
+makes all the shaders in `shaderlist.txt` before the game starts, with a progress
+bar: 33 s the first time, 9 s once the graphics driver has them stored. Same
+scripted visit to a tower, empty caches, 1080p, one run each: 2.3 s lost to late
+frames with the old list and no preparing, none with the new list and preparing.
+The list is not complete: the Wii has no finished list of shaders, so it holds the
+ones met so far, and a story scene can still bring new ones.
+
+**The shader tour** finds them with no one playing. The game's own script commands
+load each of its 25 areas and put the hero at points all over them. `tour_points.py`
+makes the stops from the disc (its output is game data: do not commit it). Then set
+`PANDORA_TOUR=50 PANDORA_TOUR_STOPS=FILE` on a copy of the saves. Use a fresh game for
+every 8 stops or so: on long tours the hero gets stuck on the travel map. New shaders
+are written to `shaderlist.txt` next to the folder the game runs in.
 
 - `names.tsv`: where Nintendo's library functions are in this executable (names
   and addresses only). Made by `kin_names.py`, which matched them against The
@@ -17,9 +31,11 @@ shaders are made; `shaderlist.txt` has the ones met so far.
 - `wiikit-pandora.patch`, fixes to wiikit (MIT):
   - Movies played at 2 fps: the movie player sends sound straight to the audio
     output, and wiikit waited 50 ms per block for a mix that never came.
-  - Crash entering the first tower when disc reads are instant (2 of 2 runs).
-    With reads taking a real drive's time it did not happen (3 of 3 runs). The
-    cause inside the game is not known. `WIIKIT_DISC_SPEED` (MB/s, default 8).
+  - Crash when an area loads: a fixed 12.5 MB memory pool of the game's was full.
+    The game now gets 128 MB of second memory and bigger pools (`pandora.cpp`).
+    The crash entering the first tower with instant disc reads was in the same
+    function. It did not come back in 2 runs that loaded that tower by command.
+    Reads still take a real drive's time: `WIIKIT_DISC_SPEED` (MB/s, default 8).
   - Frame drops in play: settings the Wii's graphics chip was not using still made
     a new shader each time. 4143 listed shaders were 554 different ones.
   - Pauses when something new appears: new shaders are linked in two helper

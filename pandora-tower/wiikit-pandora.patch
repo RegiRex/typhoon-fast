@@ -1,3 +1,68 @@
+diff --git i/runtime/boot.cpp w/runtime/boot.cpp
+index 3941f3b..8dacdec 100644
+--- i/runtime/boot.cpp
++++ w/runtime/boot.cpp
+@@ -92,20 +92,23 @@ uint32_t boot_disc(const char* extract_dir, bool eurgb60) {
+     st32(0x8000310C, 0);                           // MEM1 arena begin
+     st32(0x80003110, fst_addr);                    // MEM1 arena end
+     st32(0x80003114, 0xDEADBEEF);
+-    st32(0x80003118, 0x04000000);                  // MEM2 physical size
+-    st32(0x8000311C, 0x04000000);                  // MEM2 simulated size
+-    st32(0x80003120, 0x93600000);                  // MEM2 end
++    // WIIKIT_MEM2=128: a development kit's 128 MB, for a game that runs out of 64
++    const char* mem2 = std::getenv("WIIKIT_MEM2");
++    const uint32_t more = mem2 && std::atoi(mem2) == 128 ? 0x04000000 : 0;
++    st32(0x80003118, 0x04000000 + more);           // MEM2 physical size
++    st32(0x8000311C, 0x04000000 + more);           // MEM2 simulated size
++    st32(0x80003120, 0x93600000 + more);           // MEM2 end
+     st32(0x80003124, 0x90000800);                  // MEM2 arena begin
+-    st32(0x80003128, 0x935E0000);                  // MEM2 arena end
++    st32(0x80003128, 0x935E0000 + more);                  // MEM2 arena end
+     st32(0x8000312C, 0xDEADBEEF);
+-    st32(0x80003130, 0x935E0000);                  // IPC buffer
+-    st32(0x80003134, 0x93600000);
++    st32(0x80003130, 0x935E0000 + more);                  // IPC buffer
++    st32(0x80003134, 0x93600000 + more);
+     st32(0x80003138, 0x00000011);                  // Hollywood revision
+     st32(0x8000313C, 0xDEADBEEF);
+     st32(0x80003140, ios_version);
+     st32(0x80003144, 0x03192009);                  // IOS build date
+-    st32(0x80003148, 0x93600000);                  // IOS reserved
+-    st32(0x8000314C, 0x93620000);
++    st32(0x80003148, 0x93600000 + more);                  // IOS reserved
++    st32(0x8000314C, 0x93620000 + more);
+     st32(0x80003150, 0xDEADBEEF);
+     st32(0x80003154, 0xDEADBEEF);
+     st32(0x80003158, 0x0000FF16);                  // DDR vendor
+diff --git i/runtime/core.cpp w/runtime/core.cpp
+index d0baebf..3363ca3 100644
+--- i/runtime/core.cpp
++++ w/runtime/core.cpp
+@@ -234,9 +234,9 @@ void rt_log(const char* fmt, ...) {
+ void rt_backtrace(const PPCContext& c, FILE* out, int max) {
+     std::fprintf(out, "  lr  %08X  %s\n", c.lr, rt_name(c.lr).c_str());
+     uint32_t sp = c.r[1];
+-    for (int i = 0; i < max && sp >= 0x80000000u && sp < 0x94000000u; ++i) {
++    for (int i = 0; i < max && sp >= 0x80000000u && sp < 0x98000000u; ++i) {
+         uint32_t next = ld32(sp);
+-        if (next <= sp || next >= 0x94000000u) break;
++        if (next <= sp || next >= 0x98000000u) break;
+         uint32_t lr = ld32(next + 4);
+         std::fprintf(out, "  %08X  %s\n", lr, rt_name(lr).c_str());
+         sp = next;
+diff --git i/runtime/gx.cpp w/runtime/gx.cpp
+index f3b4379..d77aaa6 100644
+--- i/runtime/gx.cpp
++++ w/runtime/gx.cpp
+@@ -109,7 +109,7 @@ void warn_once(const char* what, uint32_t v) {
+ 
+ // guest physical range [a, a + n) is in MEM1 or MEM2
+ bool mem_ok(uint32_t a, size_t n) {
+-    return (a + n <= 0x01800000u) || (a >= 0x10000000u && a + n <= 0x14000000u);
++    return (a + n <= 0x01800000u) || (a >= 0x10000000u && a + n <= 0x18000000u);
+ }
+ 
+ // ---- the record ------------------------------------------------------------------------------
 diff --git i/runtime/gxshader.cpp w/runtime/gxshader.cpp
 index e2519e6..2f9404f 100644
 --- i/runtime/gxshader.cpp
@@ -171,6 +236,19 @@ index d01a105..b1c3418 100644
  }
  
  void ios_irq_flag_clear(uint32_t v) {
+diff --git i/runtime/mem.cpp w/runtime/mem.cpp
+index c164101..f1e5478 100644
+--- i/runtime/mem.cpp
++++ w/runtime/mem.cpp
+@@ -14,7 +14,7 @@
+ struct Region { uint32_t base, size; };
+ static const Region kRegions[] = {
+     {0x80000000u, 0x01800000u},   // MEM1, 24 MiB
+-    {0x90000000u, 0x04000000u},   // MEM2, 64 MiB
++    {0x90000000u, 0x08000000u},   // MEM2, 64 MiB (128 with WIIKIT_MEM2=128)
+     {0xE0000000u, 0x00004000u},   // the locked half of the L1 data cache, 16 KiB
+ };
+ 
 diff --git i/runtime/ppc.h w/runtime/ppc.h
 index 99351d5..fce3565 100644
 --- i/runtime/ppc.h
@@ -203,8 +281,21 @@ index 99351d5..fce3565 100644
 +    if (!w) st32(ea + 4, as_u32((float)c.ps1[s]));
 +}
  static inline void ps_set(PPCContext& c, int d, double a, double b) { c.f[d] = rs(a); c.ps1[d] = rs(b); }
+diff --git i/runtime/rt.h w/runtime/rt.h
+index daf73d5..ea45e45 100644
+--- i/runtime/rt.h
++++ w/runtime/rt.h
+@@ -103,6 +103,8 @@ void wpad_set_classic(bool on);
+ // A game that plays with the Remote and the Nunchuk: one on channel 0.
+ void wpad_set_nunchuk(bool on);
+ void wpad_set_classic_filter(WpadClassicFilter f);
++struct PPCContext;
++const PPCContext* wpad_context_get();              // the caller's context, inside a filter
+ void wpad_filter_classic(int chan, ClassicState& s);  // the port's filter, if it has one
+ 
+ // ---- audio (ax.cpp, audio.cpp) --------------------------------------------------------
 diff --git i/runtime/video.cpp w/runtime/video.cpp
-index 7b3185a..383e813 100644
+index 7b3185a..5ae8e8e 100644
 --- i/runtime/video.cpp
 +++ w/runtime/video.cpp
 @@ -29,9 +29,17 @@
@@ -259,7 +350,7 @@ index 7b3185a..383e813 100644
      } else {                                                     // to a texture
          bool half = v >> 9 & 1;
          int tw = half ? (w + 1) / 2 : w, th = half ? (h + 1) / 2 : h;
-@@ -417,7 +445,126 @@ struct Warm { std::string vs, fs; uint64_t hash; Linking l; bool started = false
+@@ -417,7 +445,129 @@ struct Warm { std::string vs, fs; uint64_t hash; Linking l; bool started = false
  std::unordered_map<std::string, Warm> warming;     // by source: listed, not linked yet
  std::deque<std::string> warm_order;                // sources to start, in the list's order
  std::unordered_set<uint64_t> listed;               // sources (source_hash) already in a list
@@ -302,13 +393,15 @@ index 7b3185a..383e813 100644
 +}
 +struct LinkHead { uint64_t hash; uint32_t vs, fs; };
 +
-+// the thread that feeds one process
-+void link_feed(int fd) {
++// the thread that feeds one process; the extra ones end when all is prepared
++bool prepared = false;
++void link_feed(int fd, bool extra) {
 +    for (bool up = true;;) {
 +        LinkJob j;
 +        {
 +            std::unique_lock<std::mutex> lk(link_mx);
-+            link_cv.wait(lk, [] { return !link_jobs.empty(); });
++            link_cv.wait(lk, [&] { return !link_jobs.empty() || (extra && prepared); });
++            if (link_jobs.empty()) { close(fd); return; }
 +            j = std::move(link_jobs.front());
 +            link_jobs.pop_front();
 +        }
@@ -362,7 +455,8 @@ index 7b3185a..383e813 100644
 +bool link_workers_start() {
 +#ifdef WIIKIT_LINK_PROCESS
 +    int up = 0;
-+    for (int k = 0; k < 2; ++k) {
++    const int n = opt.prepare_shaders ? std::clamp((int)std::thread::hardware_concurrency() / 2, 2, 8) : 2;
++    for (int k = 0; k < n; ++k) {
 +        int fd[2];
 +        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fd)) break;
 +        posix_spawn_file_actions_t fa;
@@ -374,7 +468,7 @@ index 7b3185a..383e813 100644
 +        posix_spawn_file_actions_destroy(&fa);
 +        close(fd[1]);
 +        if (err) { close(fd[0]); break; }
-+        std::thread(link_feed, fd[0]).detach();
++        std::thread(link_feed, fd[0], k >= 2).detach();
 +        ++up;
 +    }
 +    if (!up) rt_log("video: no link process: new programs link when first drawn");
@@ -386,7 +480,7 @@ index 7b3185a..383e813 100644
  Clock::time_point warm_t0;
  
  std::string list_line(const GxShaderReg* r, int n) {
-@@ -432,7 +579,7 @@ std::string list_line(const GxShaderReg* r, int n) {
+@@ -432,7 +582,7 @@ std::string list_line(const GxShaderReg* r, int n) {
  }
  
  // the code a list line gives, on registers that are zero but for its own
@@ -395,7 +489,7 @@ index 7b3185a..383e813 100644
      static uint32_t lbp[0x100], lxf[0x1058];
      std::memset(lbp, 0, sizeof lbp);
      std::memset(lxf, 0, sizeof lxf);
-@@ -456,6 +603,7 @@ bool list_source(const std::string& line, std::string& vs, std::string& fs) {
+@@ -456,6 +606,7 @@ bool list_source(const std::string& line, std::string& vs, std::string& fs) {
      }
      if (!n) return false;
      gx_shader_gen(lbp, lxf, vflags, vs, fs);
@@ -403,7 +497,7 @@ index 7b3185a..383e813 100644
      return true;
  }
  
-@@ -493,11 +641,16 @@ void warm_read(const std::string& path) {
+@@ -493,11 +644,16 @@ void warm_read(const std::string& path) {
          if (line.empty() || line[0] == '#') continue;
          ++lines;
          Warm w;
@@ -422,7 +516,7 @@ index 7b3185a..383e813 100644
          warm_order.push_back(source);
          warming.emplace(std::move(source), std::move(w));
          ++queued;
-@@ -511,6 +664,9 @@ void warm_start() {
+@@ -511,6 +667,9 @@ void warm_start() {
      for (const std::string& path : opt.shader_lists) warm_read(path);
      if (!opt.shader_list.empty()) warm_read(opt.shader_list);
      warm_total = (int)warming.size();
@@ -432,7 +526,7 @@ index 7b3185a..383e813 100644
      if (!warm_total) return;
      bool parallel = SDL_GL_ExtensionSupported("GL_KHR_parallel_shader_compile") ||
                      SDL_GL_ExtensionSupported("GL_ARB_parallel_shader_compile");
-@@ -531,19 +687,30 @@ void warm_start() {
+@@ -531,19 +690,30 @@ void warm_start() {
  
  // once per turn of the renderer's loop: start a few, finish the ready ones
  void warm_poll() {
@@ -446,8 +540,9 @@ index 7b3185a..383e813 100644
 +        }
 +    }
      if (!warm_total) return;
+-    constexpr int RUNNING = 16, STARTS = 4;
 +    if (link_later) link_collect(false);
-     constexpr int RUNNING = 16, STARTS = 4;
++    const int RUNNING = opt.prepare_shaders ? 64 : 16, STARTS = 4;
      for (int k = 0; k < STARTS && warm_running < RUNNING && !warm_order.empty();) {
          std::string source = std::move(warm_order.front());
          warm_order.pop_front();
@@ -466,7 +561,7 @@ index 7b3185a..383e813 100644
          if (!w->second.started) { ++w; continue; }
          GLint done = 0;
          glGetProgramiv(w->second.l.p, GL_COMPLETION_STATUS_KHR, &done);
-@@ -556,17 +723,54 @@ void warm_poll() {
+@@ -556,17 +726,123 @@ void warm_poll() {
          w = warming.erase(w);
      }
      if (warming.empty()) {
@@ -479,6 +574,75 @@ index 7b3185a..383e813 100644
  }
  
  // ---- draws --------------------------------------------------------------------------------------
++// --prepare-shaders: every listed program before the game starts, behind a
++// progress bar. Each is drawn with once as well: NVIDIA's driver finishes a
++// program at its first draw, which costs tens of ms the first time ever.
++// False: the window was closed.
++bool prepare_shaders() {
++    auto t0 = Clock::now();
++    auto bar = [&](double part) {
++        int w = 0, h = 0;
++        SDL_GetWindowSizeInPixels(win, &w, &h);
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        auto box = [&](int x, int y, int bw, int bh, float c) {
++            glEnable(GL_SCISSOR_TEST);
++            glScissor(x, y, bw, bh);
++            glClearColor(c, c, c, 1);
++            glClear(GL_COLOR_BUFFER_BIT);
++        };
++        box(0, 0, w, h, 0);
++        box(w / 4, h / 2 - 6, w / 2, 12, 0.2f);
++        box(w / 4, h / 2 - 6, (int)(w / 2 * part), 12, 0.8f);
++        glDisable(GL_SCISSOR_TEST);
++        SDL_GL_SwapWindow(win);
++        std::string t = "Preparing shaders: " + std::to_string((int)(100 * part)) + "%";
++        SDL_SetWindowTitle(win, t.c_str());
++    };
++    auto closed = [] {
++        SDL_Event e;
++        bool q = false;
++        while (SDL_PollEvent(&e)) q = q || e.type == SDL_EVENT_QUIT;
++        return q;
++    };
++    const size_t all = std::max<size_t>(1, warming.size() + preload.size());
++    auto shown = t0 - std::chrono::seconds(1);
++    while (!warming.empty() || !preload.empty()) {
++        warm_poll();
++        if (Clock::now() - shown > std::chrono::milliseconds(50)) {
++            if (closed()) return false;
++            bar(0.7 * (double)(all - std::min(all, warming.size() + preload.size())) / (double)all);
++            shown = Clock::now();
++        }
++        SDL_Delay(1);
++    }
++    size_t k = 0;
++    glBindVertexArray(vao);
++    for (auto& [source, p] : programs_by_source) {
++        ++k;
++        if (!p) continue;
++        glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
++        glUseProgram(p);
++        glEnable(GL_DEPTH_TEST);
++        glDrawArrays(GL_TRIANGLES, 0, 3);
++        if (Clock::now() - shown > std::chrono::milliseconds(50)) {
++            if (closed()) return false;
++            bar(0.7 + 0.3 * (double)k / (double)programs_by_source.size());
++            shown = Clock::now();
++        }
++    }
++    glUseProgram(0);
++    glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
++    glClearColor(0, 0, 0, 1);
++    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++#ifdef WIIKIT_LINK_PROCESS
++    { std::lock_guard<std::mutex> lk(link_mx); prepared = true; }
++    link_cv.notify_all();
++#endif
++    opt.prepare_shaders = false;
++    rt_log("video: %zu programs prepared in %.1f s", programs_by_source.size(), std::chrono::duration<double>(Clock::now() - t0).count());
++    return true;
++}
++
 +// the program whose registers differ in the fewest of the key's (8-byte) entries;
 +// 0 if none is close
 +GLuint standin(const std::string& key) {
@@ -523,7 +687,7 @@ index 7b3185a..383e813 100644
      std::string vs, fs;
      gx_shader_gen(bp, xf, vflags, vs, fs);
      std::string source = vs + '\0' + fs;
-@@ -580,12 +784,48 @@ GLuint program_for(uint8_t vflags) {
+@@ -580,12 +856,48 @@ GLuint program_for(uint8_t vflags) {
      auto t0 = Clock::now();
      GLuint p = 0;
      const char* how = "linked";
@@ -577,7 +741,7 @@ index 7b3185a..383e813 100644
      } else if ((p = load_program(hash))) {
          ++cnt.cached;
      } else if ((p = link(vs, fs))) {
-@@ -593,6 +833,7 @@ GLuint program_for(uint8_t vflags) {
+@@ -593,6 +905,7 @@ GLuint program_for(uint8_t vflags) {
          save_program(p, hash);
      }
      double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -585,7 +749,7 @@ index 7b3185a..383e813 100644
      if (tell && ms >= 20) rt_log("video: program %llu %s in %.1f ms", (unsigned long long)cnt.programs, how, ms);
      list_add(vflags, source, hash);
      programs_by_source.emplace(std::move(source), p);
-@@ -1698,6 +1939,33 @@ void video_retrace() {
+@@ -1698,6 +2011,33 @@ void video_retrace() {
      if (wake) SDL_SignalSemaphore(wake);
  }
  
@@ -619,7 +783,16 @@ index 7b3185a..383e813 100644
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1830,6 +2098,7 @@ void video_run(const char* title) {
+@@ -1744,6 +2084,8 @@ void video_run(const char* title) {
+     rt_log("video: internal resolution x%d (EFB %d x %d)", S, EFB_W * S, EFB_H * S);
+     setup();
+     warm_start();
++    if (opt.prepare_shaders && !prepare_shaders()) std::_Exit(0);
++    SDL_SetWindowTitle(win, title);
+ 
+     auto t0 = Clock::now(), t_title = t0;
+     uint64_t frames_then = 0;
+@@ -1830,6 +2172,7 @@ void video_run(const char* title) {
              if (c.readback) { if (c.copy) copy_readback(c.copy); else efb_readback(); busy = true; continue; }
              auto te = Clock::now();
              exec(c.data);
@@ -628,16 +801,24 @@ index 7b3185a..383e813 100644
              {
                  std::lock_guard<std::mutex> lk(qmx);
 diff --git i/runtime/video.h w/runtime/video.h
-index 3853216..c57f750 100644
+index 3853216..403a285 100644
 --- i/runtime/video.h
 +++ w/runtime/video.h
-@@ -125,3 +125,4 @@ void write_png(const std::string& path, int w, int h, const uint8_t* rgba);   //
+@@ -78,6 +78,7 @@ struct VideoOptions {
+     // the background as the game starts, before it first draws with them.
+     std::string shader_list;                 // the list this machine's runs add to; empty = none
+     std::vector<std::string> shader_lists;   // lists only read (--shader-list): a port's own
++    bool prepare_shaders = false;               // make every listed program before the game starts
+     int input = -1;                          // channel 1's sources, INPUT_MODE_* (windows.h has INPUT_*); -1: the key file's
+ };
+ enum { INPUT_MODE_AUTO, INPUT_MODE_PAD, INPUT_MODE_KEYBOARD };
+@@ -125,3 +126,4 @@ void write_png(const std::string& path, int w, int h, const uint8_t* rgba);   //
  // Runs the window and the renderer on the calling thread (the process's main
  // thread) until the window is closed; the game runs on its own threads.
  void video_run(const char* title);
 +int video_link_worker(const char* cache);      // main() of a process that links programs for another
 diff --git i/runtime/wiiboot.cpp w/runtime/wiiboot.cpp
-index 1596705..3e2d071 100644
+index 1596705..b703e7d 100644
 --- i/runtime/wiiboot.cpp
 +++ w/runtime/wiiboot.cpp
 @@ -45,6 +45,7 @@
@@ -648,3 +829,39 @@ index 1596705..3e2d071 100644
      if (argc < 2) {
          std::fprintf(stderr, "usage: wiiboot EXTRACT_DIR [--nand DIR] [--fonts DIR] [--symbols symbols.tsv] "
                               "[--mmio-log] [--watch SECONDS]\n"
+@@ -87,6 +88,7 @@ int main(int argc, char** argv) {
+             ++i;
+         } else if (!std::strcmp(argv[i], "--fullscreen")) vo.fullscreen = true;
+         else if (!std::strcmp(argv[i], "--keys") && i + 1 < argc) vo.keys = argv[++i];
++        else if (!std::strcmp(argv[i], "--prepare-shaders")) vo.prepare_shaders = true;
+         else if (!std::strcmp(argv[i], "--shader-list") && i + 1 < argc) vo.shader_lists.push_back(argv[++i]);
+         else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) {
+             std::string m = argv[++i];
+diff --git i/runtime/wpad.cpp w/runtime/wpad.cpp
+index 7e95621..607d37a 100644
+--- i/runtime/wpad.cpp
++++ w/runtime/wpad.cpp
+@@ -52,6 +52,7 @@ uint32_t kpad_status_size = 0xF0;                   // the SDK's KPADStatus: 0xF
+ bool classic_game = false;
+ bool nunchuk_game = false;                          // a Nunchuk on channel 0's Remote
+ WpadClassicFilter classic_filter = nullptr;
++const PPCContext* wpad_context = nullptr;       // the game thread reading the controller: a filter may call the game
+ bool motor_enabled = true;                          // SYSCONF's BT.MOT: rumble on, as a console ships
+ 
+ void ret(PPCContext& c, uint32_t v) { c.r[3] = v; }
+@@ -205,6 +206,7 @@ void hle_KPADRead(PPCContext& c) {
+     }
+     if (classic_game) {                               // ex_status.cl
+         ClassicState k = video_classic((int)chan);
++        wpad_context = &c;
+         if (classic_filter) classic_filter((int)chan, k);
+         st32(s + 0x60, k.buttons);                    // hold, trig, release
+         st32(s + 0x64, k.buttons & ~pv.cl_hold);
+@@ -369,6 +371,7 @@ void hle_kpad_wpad_status(PPCContext& c) {
+ void wpad_set_kpad_status_size(uint32_t size) { kpad_status_size = size; }
+ void wpad_set_classic(bool on) { classic_game = on; }
+ void wpad_set_nunchuk(bool on) { nunchuk_game = on; }
++const PPCContext* wpad_context_get() { return wpad_context; }
+ void wpad_set_classic_filter(WpadClassicFilter f) { classic_filter = f; }
+ void wpad_filter_classic(int chan, ClassicState& s) { if (classic_filter) classic_filter(chan, s); }
+ 
