@@ -15,7 +15,7 @@ public class GameActivity extends SDLActivity {
         try {
             new File(out, "game.log").renameTo(new File(out, "game.previous.log"));
             FileDescriptor log = Os.open(out + "/game.log", OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_TRUNC
-                                                            | OsConstants.O_APPEND, 0600);
+                                                            | OsConstants.O_APPEND, 0664);
             Os.dup2(log, 1);
             Os.dup2(log, 2);
             Os.setenv("WIIKIT_PERF", "1", true);       // the speed, once a second

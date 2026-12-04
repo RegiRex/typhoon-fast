@@ -28,6 +28,9 @@ public class StartActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        // the logs readable over USB (adb), also the ones an earlier version wrote for itself only
+        File out = getExternalFilesDir(null);
+        for (String n : new String[] {"game.log", "game.previous.log"}) new File(out, n).setReadable(true, false);
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         l.setGravity(Gravity.CENTER);
