@@ -1,0 +1,190 @@
+diff --git a/runtime/gl.h b/runtime/gl.h
+index 439a063..2d2aecd 100644
+--- a/runtime/gl.h
++++ b/runtime/gl.h
+@@ -93,3 +93,11 @@ extern bool g_gles;
+ const char* gles_variant();                         // names how gles_shader rewrites, for the shader cache
+ bool gles_install();
+ std::string gles_shader(GLenum type, const std::string& desktop_source);
++
++// Vulkan in place of OpenGL (vkgl.cpp, built with WIIKIT_VULKAN): its own functions behind the
++// same pointers, and a swapchain for the window.
++extern bool g_vulkan;
++struct SDL_Window;
++bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std::string& want_gpu);
++void vkgl_swap();
++const char* vkgl_variant();
+diff --git a/runtime/runtime.cmake b/runtime/runtime.cmake
+index 9974492..5ebb2ee 100644
+--- a/runtime/runtime.cmake
++++ b/runtime/runtime.cmake
+@@ -12,6 +12,25 @@ add_library(wiikit_stub OBJECT ${_rt}/services_stub.cpp)
+ add_library(wiikit_hw OBJECT ${_rt}/os.cpp ${_rt}/hw.cpp ${_rt}/gx.cpp ${_rt}/ios.cpp ${_rt}/sysconf.cpp
+             ${_rt}/disc.cpp ${_rt}/image.cpp ${_rt}/boot.cpp ${_rt}/watch.cpp ${_rt}/wpad.cpp ${_rt}/ax.cpp ${_rt}/audio.cpp
+             ${_rt}/video.cpp ${_rt}/gles.cpp ${_rt}/gxshader.cpp ${_rt}/gxtex.cpp ${_rt}/menu.cpp)
++# Vulkan (vkgl.cpp, linked in next to menu.cpp): with WIIKIT_GLSLANG set to glslang's source and
++# WIIKIT_VULKAN_HEADERS to Vulkan's headers; without, OpenGL only.
++if(WIIKIT_GLSLANG AND EXISTS ${_rt}/vkgl.cpp)
++  set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
++  set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
++  set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
++  set(ENABLE_SPVREMAPPER OFF CACHE BOOL "" FORCE)
++  set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
++  set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
++  set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
++  set(ENABLE_PCH OFF CACHE BOOL "" FORCE)
++  add_subdirectory(${WIIKIT_GLSLANG} ${CMAKE_BINARY_DIR}/glslang EXCLUDE_FROM_ALL)
++  target_sources(wiikit_hw PRIVATE ${_rt}/vkgl.cpp)
++  target_compile_definitions(wiikit_hw PRIVATE WIIKIT_VULKAN=1)
++  if(WIIKIT_VULKAN_HEADERS)
++    target_include_directories(wiikit_hw PRIVATE ${WIIKIT_VULKAN_HEADERS})
++  endif()
++  target_link_libraries(wiikit_hw PUBLIC glslang glslang-default-resource-limits)
++endif()
+ find_package(SDL3 REQUIRED CONFIG)
+ target_link_libraries(wiikit_hw PUBLIC SDL3::SDL3)
+ foreach(t wiikit_core wiikit_stub wiikit_hw)
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index 37c816e..4975d05 100644
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -145,6 +145,18 @@ int32_t s10(uint32_t v) { return (int32_t)((v & 0x3FF) << 22) >> 22; }
+ float fx(uint32_t a) { float f; std::memcpy(&f, &xf[a], 4); return f; }
+ 
+ // ---- GL helpers ---------------------------------------------------------------------------------
++#ifndef WIIKIT_VULKAN
++bool g_vulkan = false;
++bool vkgl_install(SDL_Window*, const std::string&, const std::string&) { return false; }
++void vkgl_swap() {}
++const char* vkgl_variant() { return ""; }
++#endif
++// the picture is done: to the screen
++void swap_window(SDL_Window* w) {
++    if (g_vulkan) vkgl_swap();
++    else SDL_GL_SwapWindow(w);
++}
++
+ bool gl_load() {
+     bool ok = true;
+ #define WIIKIT_GL_LOAD(T, n)                                                   \
+@@ -220,7 +232,7 @@ uint64_t source_hash(const std::string& source) {
+     static const std::string driver = std::string((const char*)glGetString(GL_RENDERER)) + '\0' +
+                                       (const char*)glGetString(GL_VERSION) + '\0';
+     uint64_t h = 0xCBF29CE484222325ull;                                  // FNV-1a
+-    const std::string es = gles_variant();          // the ES layer rewrites the source: its programs are other ones
++    const std::string es = g_vulkan ? vkgl_variant() : gles_variant();   // the ES and Vulkan layers rewrite the source
+     for (const std::string* s : {&driver, &es, &source})
+         for (unsigned char ch : *s) h = (h ^ ch) * 0x100000001B3ull;
+     return h;
+@@ -720,7 +732,7 @@ void warm_start() {
+     if (!opt.shader_list.empty()) warm_read(opt.shader_list);
+     warm_total = (int)warming.size();
+     const char* ll = std::getenv("WIIKIT_LINK_LATER");
+-    link_later = ll && *ll == '1' && !g_gles && link_workers_start();
++    link_later = ll && *ll == '1' && !g_gles && !g_vulkan && link_workers_start();
+     if (link_later) {
+         auto t = Clock::now();
+         std::string vs, fs;
+@@ -741,9 +753,11 @@ void warm_start() {
+         return;
+     }
+     if (!warm_total) return;
+-    bool parallel = SDL_GL_ExtensionSupported("GL_KHR_parallel_shader_compile") ||
++    bool parallel = g_vulkan || SDL_GL_ExtensionSupported("GL_KHR_parallel_shader_compile") ||
+                     SDL_GL_ExtensionSupported("GL_ARB_parallel_shader_compile");
+-    if (parallel) {
++    if (g_vulkan) {
++        // vkgl.cpp compiles on threads of its own
++    } else if (parallel) {
+         using MaxThreads = void(APIENTRY*)(GLuint);
+         auto max_threads = reinterpret_cast<MaxThreads>(SDL_GL_GetProcAddress("glMaxShaderCompilerThreadsKHR"));
+         if (!max_threads) max_threads = reinterpret_cast<MaxThreads>(SDL_GL_GetProcAddress("glMaxShaderCompilerThreadsARB"));
+@@ -878,7 +892,7 @@ bool prepare_shaders() {
+         box(w / 4, h / 2 - 6, w / 2, 12, 0.2f);
+         box(w / 4, h / 2 - 6, (int)(w / 2 * part), 12, 0.8f);
+         glDisable(GL_SCISSOR_TEST);
+-        SDL_GL_SwapWindow(win);
++        swap_window(win);
+         std::string t = "Preparing shaders: " + std::to_string((int)(100 * part)) + "%";
+         SDL_SetWindowTitle(win, t.c_str());
+     };
+@@ -2303,7 +2317,7 @@ void present(bool mid = false) {
+         write_png(std::string(opt.dump_dir) + name, ww, wh, flip.data());
+     }
+     auto before = Clock::now();
+-    SDL_GL_SwapWindow(win);
++    swap_window(win);
+     swap_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - before).count();
+     ++swap_count;
+ }
+@@ -2618,18 +2632,37 @@ void video_run(const char* title) {
+     // drawn at half the lines and the desktop blows it up, which blurs it.
+     // Passing 4K pictures from one graphics card to the other (a laptop's own screen) can take
+     // longer than a frame above 60 a second: --pixels desktop, or the menu's "Screen pixels".
+-    SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
++    SDL_WindowFlags wflags = SDL_WINDOW_RESIZABLE;
+     if (opt.pixels == 2) wflags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+     if (opt.fullscreen) wflags |= SDL_WINDOW_FULLSCREEN;
+-    win = SDL_CreateWindow(title, w0, h0, wflags);
+-    if (!win) rt_die("video: SDL_CreateWindow: %s", SDL_GetError());
+-    SDL_GLContext ctx = SDL_GL_CreateContext(win);
+-    if (!ctx) rt_die("video: no OpenGL %s context: %s", g_gles ? "ES 3.2" : "4.5", SDL_GetError());
+-    SDL_GL_MakeCurrent(win, ctx);
+-    SDL_GL_SetSwapInterval(0);                   // VI paces the presents
+-    if (!gl_load()) rt_die("video: OpenGL functions missing");
++    // Vulkan unless the settings say OpenGL (or this build has no Vulkan); should Vulkan not
++    // start on this device, OpenGL after all
++    std::string renderer = opt.renderer;
++    if (const char* r = std::getenv("WIIKIT_RENDERER")) renderer = r;
++    if (renderer.empty()) renderer = menu_value("renderer");
++    (void)renderer;
++#ifdef WIIKIT_VULKAN
++    if (renderer != "gl") {
++        win = SDL_CreateWindow(title, w0, h0, wflags | SDL_WINDOW_VULKAN);
++        if (!win) rt_log("video: no Vulkan window: %s", SDL_GetError());
++        else if (!vkgl_install(win, opt.shader_cache, menu_value("gpu"))) {
++            rt_log("video: Vulkan did not start: drawing with OpenGL");
++            SDL_DestroyWindow(win);
++            win = nullptr;
++        }
++    }
++#endif
++    if (!g_vulkan) {
++        win = SDL_CreateWindow(title, w0, h0, wflags | SDL_WINDOW_OPENGL);
++        if (!win) rt_die("video: SDL_CreateWindow: %s", SDL_GetError());
++        SDL_GLContext ctx = SDL_GL_CreateContext(win);
++        if (!ctx) rt_die("video: no OpenGL %s context: %s", g_gles ? "ES 3.2" : "4.5", SDL_GetError());
++        SDL_GL_MakeCurrent(win, ctx);
++        SDL_GL_SetSwapInterval(0);                   // VI paces the presents
++        if (!gl_load()) rt_die("video: OpenGL functions missing");
++    }
+     rt_log("video: %s, %s", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
+-    if (debug) {
++    if (debug && !g_vulkan) {
+         glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+         glDebugMessageCallback(gl_debug, nullptr);
+     }
+diff --git a/runtime/video.h b/runtime/video.h
+index 45a1192..90ff2c1 100644
+--- a/runtime/video.h
++++ b/runtime/video.h
+@@ -88,6 +88,7 @@ struct VideoOptions {
+     int pixels = 2;
+     bool smooth = false;                        // draw a frame in between every two of the game's
+     int input = -1;                          // channel 1's sources, INPUT_MODE_* (windows.h has INPUT_*); -1: the key file's
++    std::string renderer;                    // "vulkan" or "gl"; empty: the settings' (Vulkan where built with it)
+ };
+ enum { INPUT_MODE_AUTO, INPUT_MODE_PAD, INPUT_MODE_KEYBOARD };
+ void video_configure(const VideoOptions& o);
+diff --git a/runtime/wiiboot.cpp b/runtime/wiiboot.cpp
+index 9f216bf..1275195 100644
+--- a/runtime/wiiboot.cpp
++++ b/runtime/wiiboot.cpp
+@@ -131,6 +131,7 @@ int main(int argc, char** argv) {
+         else if (!std::strcmp(argv[i], "--keys") && i + 1 < argc) vo.keys = argv[++i];
+         else if (!std::strcmp(argv[i], "--prepare-shaders")) vo.prepare_shaders = true;
+         else if (!std::strcmp(argv[i], "--smooth")) vo.smooth = true;
++        else if (!std::strcmp(argv[i], "--renderer") && i + 1 < argc) vo.renderer = argv[++i];
+         else if (!std::strcmp(argv[i], "--pixels") && i + 1 < argc) { ++i; vo.pixels = !std::strcmp(argv[i], "desktop") ? 0 : !std::strcmp(argv[i], "middle") ? 1 : 2; }
+         else if (!std::strcmp(argv[i], "--fps") && i + 1 < argc) rt_set_step_rate(std::atof(argv[++i]));
+         else if (!std::strcmp(argv[i], "--shader-list") && i + 1 < argc) vo.shader_lists.push_back(argv[++i]);

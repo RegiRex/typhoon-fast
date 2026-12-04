@@ -27,13 +27,19 @@ fi
 # nothing changes on Linux. Also applied to a copy of wiikit made before this patch existed.
 git -C wiikit apply --reverse --check "$HERE/wiikit-pandora-android.patch" 2>/dev/null ||
     git -C wiikit apply "$HERE/wiikit-pandora-android.patch"
+# Vulkan (the default; OpenGL stays a setting): the renderer's hooks, and the layer every game shares
+git -C wiikit apply --reverse --check "$HERE/wiikit-pandora-vulkan.patch" 2>/dev/null ||
+    git -C wiikit apply "$HERE/wiikit-pandora-vulkan.patch"
 ln -sfn "$FAST"/menu/menu.{cpp,h} wiikit/runtime/      # the settings menu every game shares
+ln -sfn "$FAST"/vulkan/vkgl.cpp wiikit/runtime/         # Vulkan under the renderer
+. "$FAST/vulkan/fetch.sh"
 cp -n "$FAST"/.cache/dolphin-data/GC/* build/fonts/ || true
 [ $# -lt 1 ] || python "$FAST/tools/prepare_disc.py" "$1" build/extract
 echo "bdbd1e9153220a3a0b092f8319127f59093d3c16  build/extract/sys/main.dol" | sha1sum -c --quiet ||
     { echo "Not the North American version these names were made for."; exit 1; }
 python -m wiikit.recomp build/extract/sys/main.dol --out build/recomp --symbols "$HERE/names.tsv" --hooks "$HERE/hooks.txt"
 cmake -S build/recomp -B build/recomp-build -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O2 -march=native -ffp-contract=off" -DWIIKIT_EXTRA="$HERE/pandora.cmake"
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O2 -march=native -ffp-contract=off" -DWIIKIT_EXTRA="$HERE/pandora.cmake" \
+    -DWIIKIT_GLSLANG="$WIIKIT_GLSLANG" -DWIIKIT_VULKAN_HEADERS="$WIIKIT_VULKAN_HEADERS"
 ninja -C build/recomp-build
 echo "Run: $HERE/run.sh"

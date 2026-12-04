@@ -87,7 +87,8 @@ save. `RECORD=0 scripts/run-linux.sh` plays without recording.
     scripts/build-android.sh                  # The Last Story, after scripts/build-linux.sh
     scripts/build-android.sh pandora-tower    # Pandora's Tower, after pandora-tower/build.sh
 
-Each gives `build/android/<game>.apk`. Uses OpenGL ES and the device's own graphics driver.
+Each gives `build/android/<game>.apk`, drawing with the device's own graphics driver: Pandora's Tower
+with Vulkan (OpenGL ES in its settings, `vulkan/README.md`), The Last Story with OpenGL ES for now.
 The app finds the .wbfs on the device or its SD card by the disc's own ID and reads it directly.
 The APK contains code made from the disc, so it is for your own devices and is never uploaded.
 One app for both games: `android/app/` is shared (the disc search, the settings screen, the game's start),

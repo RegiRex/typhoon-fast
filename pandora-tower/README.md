@@ -3,16 +3,21 @@
 Built with wiikit, the same tool as The Last Story, straight from the .wbfs
 (no ISO conversion). `pandora-tower/build.sh "<disc>.wbfs"`, then `pandora-tower/run.sh`.
 
-**Android** (OpenGL ES, the device's own driver): after the Linux build,
+**Vulkan** is how it draws, on Linux and Android, since 2026-12-04 (`vulkan/README.md`). OpenGL (OpenGL ES on
+Android) is still there: the setting "Graphics" in the menu and in the Android app, or `WIIKIT_RENDERER=gl`.
+Should Vulkan not start on a device, the game says why in its log and draws with OpenGL.
+`wiikit-pandora-vulkan.patch` is the renderer's side of it (which one draws, the window, the swap).
+
+**Android** (Vulkan or OpenGL ES, the device's own driver): after the Linux build,
 `scripts/build-android.sh pandora-tower` gives `build/android/pandora-tower.apk`. Its settings screen
-has the Linux menu's settings that fit a handheld: internal resolution, Unlock Frame Cap (60, 90, 120),
+has the Linux menu's settings that fit a handheld: graphics (Vulkan or OpenGL ES), internal resolution, Unlock Frame Cap (60, 90, 120),
 frame generation, preparing all shaders, sharper slanted textures, and The Last Story's face-button
 exchange and drawing choice. `wiikit-pandora-android.patch` brings the Android changes The Last Story's
 runtime had after this game's wiikit was made (draw pieces batched and uniforms streamed on OpenGL ES, a
 larger sound buffer, the face buttons); it changes nothing on Linux. Not on Android: the background
 shader linking (it runs helper programs, which Android does not allow; shaders link on the game's
 thread, as in The Last Story) and the graphics card and screen pixels settings.
-`WIIKIT_GLES=1 pandora-tower/run.sh` draws through the same OpenGL ES layer on the PC, a quick check
+`WIIKIT_RENDERER=gl WIIKIT_GLES=1 pandora-tower/run.sh` draws through the same OpenGL ES layer on the PC, a quick check
 before a device.
 
 Runs at 60 fps (the Wii drew 30; the game always updated 60 times a second, so
