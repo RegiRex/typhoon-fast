@@ -1,0 +1,307 @@
+diff --git a/runtime/audio.cpp b/runtime/audio.cpp
+index 4050960..8bd4411 100644
+--- a/runtime/audio.cpp
++++ b/runtime/audio.cpp
+@@ -25,7 +25,15 @@
+ 
+ namespace {
+ 
++#ifdef __ANDROID__
++// Android takes sound in larger, less even gulps, and the game's threads get
++// less regular time: a cushion of 20 ms runs dry over and over.
++constexpr double kTarget = 0.08, kMaxQueue = 0.25;
++const char* kDeviceFrames = "512";
++#else
+ constexpr double kTarget = 0.02, kMaxQueue = 0.1;   // seconds
++const char* kDeviceFrames = "256";                  // a small device buffer: ~5 ms
++#endif
+ SDL_AudioStream* stream = nullptr;
+ bool dbg = std::getenv("WIIKIT_AUDIODBG") != nullptr;
+ double smoothed = 0;                                 // queued seconds, low-passed
+@@ -61,7 +69,7 @@ void audio_init(bool enabled) {
+         if (dump) { wav_header(dump, 32000, 0); std::atexit(close_dump); }
+     }
+     if (!enabled) return;
+-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");   // a small device buffer: ~5 ms
++    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, kDeviceFrames);
+     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { rt_log("audio: %s", SDL_GetError()); return; }
+     SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 32000};
+     stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+diff --git a/runtime/gl.h b/runtime/gl.h
+index 284ca3f..439a063 100644
+--- a/runtime/gl.h
++++ b/runtime/gl.h
+@@ -90,5 +90,6 @@ WIIKIT_GL_FUNCS(WIIKIT_GL_DECLARE)
+ // OpenGL ES 3.2 in place of OpenGL 4.5 (gles.cpp)
+ #include <string>
+ extern bool g_gles;
++const char* gles_variant();                         // names how gles_shader rewrites, for the shader cache
+ bool gles_install();
+ std::string gles_shader(GLenum type, const std::string& desktop_source);
+diff --git a/runtime/gles.cpp b/runtime/gles.cpp
+index 8a24797..735f73c 100644
+--- a/runtime/gles.cpp
++++ b/runtime/gles.cpp
+@@ -10,11 +10,19 @@
+ //   LOD bias        ES samplers have none: ignored
+ //   viewport        whole pixels
+ //   depth readback  ES cannot read it: zeros (the CPU peeking at the EFB's Z)
++//
++// For speed on phone GPUs' drivers, where each call costs far more than on a PC:
++//   uniforms        each change goes to fresh room in a ring (class Ring), and the
++//                   draw points at it; rewriting a buffer in use makes them copy it
++//   pieces          a draw's pieces (ten or so on average in The Last Story) become
++//                   one indexed draw, with restarts between them
+ #include "gl.h"
+ #include "rt.h"
+ #include <SDL3/SDL.h>
+ #include <cmath>
+ #include <cstring>
++#include <cstdlib>
++#include <algorithm>
+ #include <string>
+ 
+ namespace {
+@@ -40,7 +48,9 @@ namespace {
+     X(PFNGLFRAMEBUFFERTEXTURE2DPROC, glFramebufferTexture2D)                                        \
+     X(PFNGLBLITFRAMEBUFFERPROC, glBlitFramebuffer)                                                  \
+     X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, glCheckFramebufferStatus)                                    \
+-    X(PFNGLDRAWARRAYSPROC, glDrawArrays) X(PFNGLDRAWELEMENTSBASEVERTEXPROC, glDrawElementsBaseVertex)
++    X(PFNGLDRAWARRAYSPROC, glDrawArrays) X(PFNGLDRAWELEMENTSBASEVERTEXPROC, glDrawElementsBaseVertex)  \
++    X(PFNGLDRAWELEMENTSPROC, glDrawElements) X(PFNGLBINDBUFFERRANGEPROC, glBindBufferRange)         \
++    X(PFNGLGETINTEGERVPROC, glGetIntegerv)
+ 
+ struct {
+ #define ES_DECLARE(T, n) T n;
+@@ -92,12 +102,112 @@ void APIENTRY e_ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLe
+     es.glReadPixels(x, y, w, h, f, t, p);
+ }
+ 
++// A buffer mapped once and written round and round, in quarters: a quarter is
++// written again only when the GPU is done with it.
++struct Ring {
++    GLuint name = 0;
++    uint8_t* p = nullptr;
++    size_t quarter = 0, off = 0;
++    GLsync fence[4] = {};
++    void init(size_t cap) {
++        const GLbitfield f = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
++        es.glGenBuffers(1, &name);
++        es.glBindBuffer(BUF, name);
++        es.glBufferStorage(BUF, (GLsizeiptr)cap, nullptr, f);
++        p = static_cast<uint8_t*>(es.glMapBufferRange(BUF, 0, (GLsizeiptr)cap, f));
++        if (!p) rt_die("video: a ring buffer cannot be mapped");
++        quarter = cap / 4;
++    }
++    size_t take(size_t n, size_t align) {            // n bytes' offset
++        off = (off + align - 1) / align * align;
++        size_t q = off / quarter;
++        if (q > 3 || off + n > (q + 1) * quarter) {
++            q = std::min<size_t>(q, 3);
++            fence[q] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++            q = (q + 1) % 4;
++            off = q * quarter;
++            if (fence[q]) {
++                glClientWaitSync(fence[q], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
++                glDeleteSync(fence[q]);
++                fence[q] = nullptr;
++            }
++        }
++        size_t at = off;
++        off += n;
++        return at;
++    }
++} uniform_ring, index_ring;
++
++// The renderer's uniform buffers: what it wrote, and whether a draw has it yet.
++struct Block { GLuint buf = 0; uint8_t data[0x1058 * 4]; size_t size = 0; bool dirty = false; } block[2];
++GLint ubo_align = 256;
++bool plain = false;                                  // WIIKIT_ES_PLAIN=1: without the two speed-ups, to compare
++// The XF memory has a hole, words 0x680-0xFFF, that the shaders never read: left out (gles_shader).
++constexpr size_t XF_LOW = 0x680 * 4, XF_HIGH = 0x1000 * 4, XF_SIZE = 0x1058 * 4;
++
++void uniforms() {                                    // before each draw
++    for (GLuint i = 0; i < 2; ++i) {
++        Block& b = block[i];
++        if (!b.dirty) continue;
++        b.dirty = false;
++        bool is_xf = b.size == XF_SIZE;
++        size_t n = is_xf ? XF_LOW + (XF_SIZE - XF_HIGH) : b.size;
++        size_t at = uniform_ring.take(n, (size_t)ubo_align);
++        std::memcpy(uniform_ring.p + at, b.data, is_xf ? XF_LOW : n);
++        if (is_xf) std::memcpy(uniform_ring.p + at + XF_LOW, b.data + XF_HIGH, XF_SIZE - XF_HIGH);
++        es.glBindBufferRange(GL_UNIFORM_BUFFER, i, uniform_ring.name, (GLintptr)at, (GLsizeiptr)n);
++    }
++}
++
++GLuint quad_indices = 0, elements = 0;               // the renderer's index buffer; the one bound to its VAO
++void bind_elements(GLuint b) {
++    if (elements == b) return;
++    es.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, b);
++    elements = b;
++}
++
++void APIENTRY e_DrawArrays(GLenum m, GLint first, GLsizei n) { uniforms(); es.glDrawArrays(m, first, n); }
++void APIENTRY e_DrawElementsBaseVertex(GLenum m, GLsizei n, GLenum t, const void* at, GLint base) {
++    uniforms();
++    bind_elements(quad_indices);
++    es.glDrawElementsBaseVertex(m, n, t, at, base);
++}
++// The pieces' vertices follow one another in the buffer.
+ void APIENTRY e_MultiDrawArrays(GLenum m, const GLint* first, const GLsizei* n, GLsizei k) {
+-    for (GLsizei i = 0; i < k; ++i) es.glDrawArrays(m, first[i], n[i]);
++    uniforms();
++    size_t total = 0;
++    for (GLsizei i = 0; i < k; ++i) total += (size_t)n[i];
++    if (plain) { for (GLsizei i = 0; i < k; ++i) es.glDrawArrays(m, first[i], n[i]); return; }
++    bool whole = m == GL_POINTS;                     // no piece leaves a part of a triangle or line over
++    if (m == GL_TRIANGLES || m == GL_LINES) {
++        whole = true;
++        for (GLsizei i = 0; i < k; ++i) whole &= n[i] % (m == GL_LINES ? 2 : 3) == 0;
++    }
++    if (whole) { es.glDrawArrays(m, first[0], (GLsizei)total); return; }
++    if (m == GL_TRIANGLES || m == GL_LINES || (total + (size_t)k) * 4 > index_ring.quarter) {
++        for (GLsizei i = 0; i < k; ++i) es.glDrawArrays(m, first[i], n[i]);
++        return;
++    }
++    size_t count = total + (size_t)k - 1, at = index_ring.take(count * 4, 4);
++    uint32_t* o = reinterpret_cast<uint32_t*>(index_ring.p + at);
++    for (GLsizei i = 0; i < k; ++i) {
++        if (i) *o++ = 0xFFFFFFFFu;
++        for (GLsizei j = 0; j < n[i]; ++j) *o++ = (uint32_t)(first[i] + j);
++    }
++    bind_elements(index_ring.name);
++    es.glDrawElements(m, (GLsizei)count, GL_UNSIGNED_INT, reinterpret_cast<const void*>(at));
+ }
++// Quads, as the renderer's index buffer makes them (6 indices for 4 vertices, 16384 quads at most).
+ void APIENTRY e_MultiDrawElementsBaseVertex(GLenum m, const GLsizei* n, GLenum t, const void* const* at, GLsizei k,
+                                             const GLint* base) {
+-    for (GLsizei i = 0; i < k; ++i) es.glDrawElementsBaseVertex(m, n[i], t, at[i], base[i]);
++    uniforms();
++    bind_elements(quad_indices);
++    for (GLsizei i = 0; i < k;) {
++        GLsizei sum = n[i], j = i + 1;
++        while (!plain && j < k && base[j] == base[i] + sum / 6 * 4 && sum + n[j] <= 0x10000 / 4 * 6) sum += n[j++];
++        es.glDrawElementsBaseVertex(m, sum, t, at[i], base[i]);
++        i = j;
++    }
+ }
+ 
+ void APIENTRY e_CreateBuffers(GLsizei n, GLuint* b) { es.glGenBuffers(n, b); }
+@@ -105,7 +215,17 @@ void APIENTRY e_NamedBufferStorage(GLuint b, GLsizeiptr n, const void* d, GLbitf
+     es.glBindBuffer(BUF, b);
+     es.glBufferStorage(BUF, n, d, f);
+ }
++void APIENTRY e_BindBufferBase(GLenum target, GLuint i, GLuint b) {     // the renderer's two uniform buffers
++    if (target == GL_UNIFORM_BUFFER && i < 2) block[i].buf = b;
++}
+ void APIENTRY e_NamedBufferSubData(GLuint b, GLintptr o, GLsizeiptr n, const void* d) {
++    for (Block& u : block)
++        if (u.buf == b && (size_t)(o + n) <= sizeof u.data) {
++            std::memcpy(u.data + o, d, (size_t)n);
++            u.size = std::max(u.size, (size_t)(o + n));
++            u.dirty = true;
++            return;
++        }
+     es.glBindBuffer(BUF, b);
+     es.glBufferSubData(BUF, o, n, d);
+ }
+@@ -123,6 +243,7 @@ void APIENTRY e_VertexArrayVertexBuffer(GLuint a, GLuint i, GLuint b, GLintptr o
+ void APIENTRY e_VertexArrayElementBuffer(GLuint a, GLuint b) {
+     es.glBindVertexArray(a);
+     es.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, b);
++    quad_indices = elements = b;
+ }
+ void APIENTRY e_EnableVertexArrayAttrib(GLuint a, GLuint i) { es.glBindVertexArray(a); es.glEnableVertexAttribArray(i); }
+ void APIENTRY e_VertexArrayAttribFormat(GLuint a, GLuint i, GLint n, GLenum t, GLboolean norm, GLuint o) {
+@@ -162,6 +283,7 @@ void APIENTRY e_CreateSamplers(GLsizei n, GLuint* s) { es.glGenSamplers(n, s); }
+ void APIENTRY e_SamplerParameterf(GLuint s, GLenum p, GLfloat v) { if (p != GL_TEXTURE_LOD_BIAS) es.glSamplerParameterf(s, p, v); }
+ 
+ void APIENTRY e_BindFramebuffer(GLenum target, GLuint f) {
++    if (target == GL_FRAMEBUFFER && draw_fb == f && read_fb == f) return;
+     if (target != GL_READ_FRAMEBUFFER) draw_fb = f;
+     if (target != GL_DRAW_FRAMEBUFFER) read_fb = f;
+     es.glBindFramebuffer(target, f);
+@@ -212,6 +334,15 @@ bool gles_install() {
+     rt_log("video: OpenGL ES; clip control %s", es.glClipControl ? "yes" : "no (in the shaders)");
+     glEnable = e_Enable; glDisable = e_Disable; glLogicOp = e_LogicOp; glClearDepth = e_ClearDepth;
+     glViewportIndexedf = e_ViewportIndexedf; glClipControl = e_ClipControl; glReadPixels = e_ReadPixels;
++    if (!ok) return false;
++    plain = std::getenv("WIIKIT_ES_PLAIN") != nullptr;
++    rt_log("video: OpenGL ES drawing: %s", plain ? "plain" : "batched");
++    es.glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &ubo_align);
++    uniform_ring.init(48u << 20);
++    index_ring.init(16u << 20);
++    es.glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
++    glDrawArrays = e_DrawArrays; glDrawElementsBaseVertex = e_DrawElementsBaseVertex;
++    if (!plain) glBindBufferBase = e_BindBufferBase;
+     glMultiDrawArrays = e_MultiDrawArrays; glMultiDrawElementsBaseVertex = e_MultiDrawElementsBaseVertex;
+     glCreateBuffers = e_CreateBuffers; glNamedBufferStorage = e_NamedBufferStorage;
+     glNamedBufferSubData = e_NamedBufferSubData; glInvalidateBufferData = e_InvalidateBufferData;
+@@ -229,6 +360,8 @@ bool gles_install() {
+     return ok;
+ }
+ 
++const char* gles_variant() { return !g_gles ? "" : plain ? "es plain" : "es batched 1"; }
++
+ // A desktop shader for ES: the version line, the precisions ES asks for, and,
+ // without clip control, the depth from GL's -1..1.
+ std::string gles_shader(GLenum type, const std::string& src) {
+@@ -240,5 +373,15 @@ std::string gles_shader(GLenum type, const std::string& src) {
+         size_t at = s.find("gl_Position = clip;");
+         if (at != std::string::npos) s.replace(at, 19, "gl_Position = vec4(clip.xy, 2.0 * clip.z - clip.w, clip.w);");
+     }
++    if (plain) return s;
++    auto swap = [&](const char* from, const char* to) {
++        size_t i = s.find(from);
++        if (i != std::string::npos) s.replace(i, std::strlen(from), to);
++    };
++    // the XF memory without its hole; R's addresses are whole vectors
++    swap("uvec4 xf4[0x416];", "uvec4 xf4[0x1B6];");
++    swap("uint XU(uint a) { return", "uint XW(uint a) { return a < 0x1000u ? a : a - 0x980u; }\nuint XU(uint a) { a = XW(a); return");
++    swap("vec4 R(uint a) { return vec4(X(a), X(a + 1u), X(a + 2u), X(a + 3u)); }",
++         "vec4 R(uint a) { return uintBitsToFloat(xf4[XW(a) >> 2]); }");
+     return s;
+ }
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index 5b1fccb..37c816e 100644
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -14,6 +14,7 @@
+ // register names is presented on a 4:3 or 16:9 screen (SYSCONF), as large as
+ // the window allows.
+ #include "video.h"
++#include "menu.h"
+ #include "gl.h"
+ #include "rt.h"
+ #include <SDL3/SDL.h>
+@@ -219,7 +220,8 @@ uint64_t source_hash(const std::string& source) {
+     static const std::string driver = std::string((const char*)glGetString(GL_RENDERER)) + '\0' +
+                                       (const char*)glGetString(GL_VERSION) + '\0';
+     uint64_t h = 0xCBF29CE484222325ull;                                  // FNV-1a
+-    for (const std::string* s : {&driver, &source})
++    const std::string es = gles_variant();          // the ES layer rewrites the source: its programs are other ones
++    for (const std::string* s : {&driver, &es, &source})
+         for (unsigned char ch : *s) h = (h ^ ch) * 0x100000001B3ull;
+     return h;
+ }
+@@ -812,7 +814,7 @@ void warm_poll() {
+ std::atomic<uint64_t> swap_ns{0}, swap_count{0};      // time in SDL_GL_SwapWindow, for pace()
+ void window_pixels(int* w, int* h) {
+     SDL_GetWindowSizeInPixels(win, w, h);
+-#ifdef __linux__
++#if defined(__linux__) && !defined(__ANDROID__)
+     if (opt.pixels != 1) return;
+     static void (*resize)(void*, int, int, int, int);
+     static void (*attached)(void*, int*, int*);
+@@ -2081,6 +2083,10 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
+     for (auto& f : face) {
+         if (!SDL_GetGamepadButton(g, f.b)) continue;
+         uint32_t bit = f.pos;
++        // the settings' "Face buttons": some handhelds with Nintendo's lettering report
++        // their buttons as if it were Xbox's, so A and B, X and Y arrive exchanged
++        static const bool swapped = menu_value("face_buttons") == "swapped";
++        if (swapped) bit = bit == CL_A ? CL_B : bit == CL_B ? CL_A : bit == CL_X ? CL_Y : CL_X;
+         if (face_by_label) switch (SDL_GetGamepadButtonLabel(g, f.b)) {
+             case SDL_GAMEPAD_BUTTON_LABEL_A: case SDL_GAMEPAD_BUTTON_LABEL_CROSS: bit = CL_A; break;
+             case SDL_GAMEPAD_BUTTON_LABEL_B: case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: bit = CL_B; break;

@@ -8,7 +8,7 @@ import java.io.File;
 import java.io.FileDescriptor;
 import org.libsdl.app.SDLActivity;
 
-/** The game. Its log and saves are in Android/data/io.github.regirex.typhoon/files/, readable over USB. */
+/** The game. Its log and saves are in Android/data/<the app's id>/files/, readable over USB. */
 public class GameActivity extends SDLActivity {
     @Override protected void onCreate(Bundle b) {
         File out = getExternalFilesDir(null);
@@ -19,7 +19,7 @@ public class GameActivity extends SDLActivity {
             Os.dup2(log, 1);
             Os.dup2(log, 2);
             Os.setenv("WIIKIT_PERF", "1", true);       // the speed, once a second
-            Os.setenv("TLS_HITCH", "1", true);         // frames later than 50 ms
+            for (int i = 0; i + 1 < Game.ENV.length; i += 2) Os.setenv(Game.ENV[i], Game.ENV[i + 1], true);
             if (Options.get(this, "drawing").equals("plain")) Os.setenv("WIIKIT_ES_PLAIN", "1", true);
         } catch (ErrnoException e) { android.util.Log.e("typhoon", "no log file", e); }
         super.onCreate(b);

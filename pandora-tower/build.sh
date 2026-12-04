@@ -23,6 +23,10 @@ if [ ! -d wiikit ]; then
     git -C "$FAST" show 9a2f8d1d:patches/wiikit-android-and-image.patch | git -C wiikit apply
     git -C wiikit apply "$HERE/wiikit-pandora.patch"
 fi
+# The Android changes The Last Story's runtime has had since (OpenGL ES speed, sound buffer, face buttons);
+# nothing changes on Linux. Also applied to a copy of wiikit made before this patch existed.
+git -C wiikit apply --reverse --check "$HERE/wiikit-pandora-android.patch" 2>/dev/null ||
+    git -C wiikit apply "$HERE/wiikit-pandora-android.patch"
 ln -sfn "$FAST"/menu/menu.{cpp,h} wiikit/runtime/      # the settings menu every game shares
 cp -n "$FAST"/.cache/dolphin-data/GC/* build/fonts/ || true
 [ $# -lt 1 ] || python "$FAST/tools/prepare_disc.py" "$1" build/extract

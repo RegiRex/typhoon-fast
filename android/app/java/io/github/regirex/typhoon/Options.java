@@ -10,16 +10,8 @@ import java.util.Map;
 
 /** The settings, kept as "key = value" lines in the file the game itself reads (the runtime's menu.h). */
 final class Options {
-    /** key, label, then value and its text in turn; the first value is the default. */
-    static final String[][] ALL = {
-        {"resolution", "Internal resolution", "2", "960 lines (2x)", "3", "1440 lines (3x)", "1", "480 lines (Wii)"},
-        {"aniso", "Sharper slanted textures", "1", "Off (Wii)", "4", "4x", "16", "16x"},
-        {"focus_blur", "Focus blur", "on", "On (Wii)", "off", "Off"},
-        {"motion_blur", "Motion blur", "on", "On (Wii)", "off", "Off"},
-        {"glow", "Glow", "on", "On (Wii)", "off", "Off"},
-        {"face_buttons", "Face buttons", "swapped", "A and B, X and Y exchanged", "position", "As the device reports them"},
-        {"drawing", "Drawing", "batched", "Fast", "plain", "Older, slower (to compare)"},
-    };
+    /** The game's own list (android/games/<game>/Game.java). */
+    static final String[][] ALL = Game.OPTIONS;
 
     private static File file(Context c) { return new File(c.getFilesDir(), "settings.txt"); }
 
