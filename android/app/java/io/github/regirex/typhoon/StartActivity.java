@@ -22,7 +22,8 @@ import java.io.RandomAccessFile;
 /** Asks for file access, finds the disc image, unpacks the small files, then starts the game. */
 public class StartActivity extends Activity {
     private TextView text;
-    private Button button, other;
+    private Button button;
+    private LinearLayout rows;
     private boolean busy;
 
     @Override protected void onCreate(Bundle b) {
@@ -30,17 +31,20 @@ public class StartActivity extends Activity {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         l.setGravity(Gravity.CENTER);
-        l.setPadding(48, 48, 48, 48);
+        l.setPadding(48, 24, 48, 24);
         text = new TextView(this);
         text.setTextSize(18);
         text.setGravity(Gravity.CENTER);
         button = new Button(this);
         l.addView(text);
         l.addView(button, new LinearLayout.LayoutParams(-2, -2));
-        other = new Button(this);
-        other.setVisibility(android.view.View.GONE);
-        l.addView(other, new LinearLayout.LayoutParams(-2, -2));
-        setContentView(l);
+        rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        l.addView(rows, new LinearLayout.LayoutParams(900, -2));
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(l);
+        setContentView(scroll);
     }
 
     @Override protected void onResume() {
@@ -55,9 +59,34 @@ public class StartActivity extends Activity {
         search();
     }
 
-    private void play(String image, boolean plain) {
-        startActivity(new Intent(this, GameActivity.class).putExtra("image", image).putExtra("plain", plain));
-        finish();
+    /** One row a setting: a button that steps through its choices. Works by touch and with the pad. */
+    private void settings(String image) {
+        final java.util.Map<String, String> values = Options.load(this);
+        show("The Last Story", "Play", () -> {
+            Options.save(this, values);
+            startActivity(new Intent(this, GameActivity.class).putExtra("image", image));
+            finish();
+        });
+        rows.removeAllViews();
+        for (String[] o : Options.ALL) {
+            Button b = new Button(this);
+            b.setAllCaps(false);
+            Runnable label = () -> {
+                for (int i = 2; i < o.length; i += 2)
+                    if (o[i].equals(values.get(o[0]))) { b.setText(o[1] + ":  " + o[i + 1]); return; }
+                values.put(o[0], o[2]);
+                b.setText(o[1] + ":  " + o[3]);
+            };
+            label.run();
+            b.setOnClickListener(v -> {
+                int at = 2;
+                for (int i = 2; i < o.length; i += 2) if (o[i].equals(values.get(o[0]))) at = i;
+                values.put(o[0], o[at + 2 < o.length ? at + 2 : 2]);
+                label.run();
+            });
+            rows.addView(b, new LinearLayout.LayoutParams(-1, -2));
+        }
+        button.requestFocus();
     }
 
     private void show(String s, String label, Runnable r) {
@@ -90,10 +119,7 @@ public class StartActivity extends Activity {
                     return;
                 }
                 getPreferences(MODE_PRIVATE).edit().putString("image", image).apply();
-                show("Ready.", "Play", () -> play(image, false));
-                other.setVisibility(android.view.View.VISIBLE);
-                other.setText("Play with the older, slower drawing (to compare)");
-                other.setOnClickListener(v -> play(image, true));
+                settings(image);
             });
         }).start();
     }

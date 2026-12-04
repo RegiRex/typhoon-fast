@@ -1016,10 +1016,18 @@ index 1f97bc4..b48d0ed 100644
  if(WIN32)
    target_link_libraries(wiiboot winmm)
 diff --git i/runtime/video.cpp w/runtime/video.cpp
-index 8fa3ddb..3b1fae6 100644
+index 8fa3ddb..4c0e367 100644
 --- i/runtime/video.cpp
 +++ w/runtime/video.cpp
-@@ -124,9 +124,10 @@ bool gl_load() {
+@@ -14,6 +14,7 @@
+ // register names is presented on a 4:3 or 16:9 screen (SYSCONF), as large as
+ // the window allows.
+ #include "video.h"
++#include "menu.h"
+ #include "gl.h"
+ #include "rt.h"
+ #include <SDL3/SDL.h>
+@@ -124,9 +125,10 @@ bool gl_load() {
      bool ok = true;
  #define WIIKIT_GL_LOAD(T, n)                                                   \
      n = reinterpret_cast<T>(SDL_GL_GetProcAddress(#n));                        \
@@ -1031,7 +1039,7 @@ index 8fa3ddb..3b1fae6 100644
      return ok;
  }
  
-@@ -139,7 +140,8 @@ Linking link_start(const std::string& vs, const std::string& fs) {
+@@ -139,7 +141,8 @@ Linking link_start(const std::string& vs, const std::string& fs) {
      Linking l;
      auto shader = [](GLenum type, const std::string& src) {
          GLuint sh = glCreateShader(type);
@@ -1041,7 +1049,7 @@ index 8fa3ddb..3b1fae6 100644
          glShaderSource(sh, 1, &c, nullptr);
          glCompileShader(sh);
          return sh;
-@@ -193,7 +195,8 @@ uint64_t source_hash(const std::string& source) {
+@@ -193,7 +196,8 @@ uint64_t source_hash(const std::string& source) {
      static const std::string driver = std::string((const char*)glGetString(GL_RENDERER)) + '\0' +
                                        (const char*)glGetString(GL_VERSION) + '\0';
      uint64_t h = 0xCBF29CE484222325ull;                                  // FNV-1a
@@ -1051,7 +1059,7 @@ index 8fa3ddb..3b1fae6 100644
          for (unsigned char ch : *s) h = (h ^ ch) * 0x100000001B3ull;
      return h;
  }
-@@ -703,6 +706,8 @@ void bind_textures() {
+@@ -703,6 +707,8 @@ void bind_textures() {
              glSamplerParameteri(s, GL_TEXTURE_WRAP_T, wrap[m0 >> 2 & 3]);
              glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, (m0 >> 4 & 1) ? GL_LINEAR : GL_NEAREST);
              glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, minf[m0 >> 5 & 7]);
@@ -1060,7 +1068,18 @@ index 8fa3ddb..3b1fae6 100644
              glSamplerParameterf(s, GL_TEXTURE_LOD_BIAS, (float)(int8_t)(m0 >> 9 & 0xFF) / 32.0f);
              glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, (float)(m1 & 0xFF) / 16.0f);
              glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, (float)(m1 >> 8 & 0xFF) / 16.0f);
-@@ -1699,9 +1704,14 @@ void video_retrace() {
+@@ -1299,6 +1305,10 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
+     for (auto& f : face) {
+         if (!SDL_GetGamepadButton(g, f.b)) continue;
+         uint32_t bit = f.pos;
++        // the settings' "Face buttons": some handhelds with Nintendo's lettering report
++        // their buttons as if it were Xbox's, so A and B, X and Y arrive exchanged
++        static const bool swapped = menu_value("face_buttons") == "swapped";
++        if (swapped) bit = bit == CL_A ? CL_B : bit == CL_B ? CL_A : bit == CL_X ? CL_Y : CL_X;
+         if (face_by_label) switch (SDL_GetGamepadButtonLabel(g, f.b)) {
+             case SDL_GAMEPAD_BUTTON_LABEL_A: case SDL_GAMEPAD_BUTTON_LABEL_CROSS: bit = CL_A; break;
+             case SDL_GAMEPAD_BUTTON_LABEL_B: case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: bit = CL_B; break;
+@@ -1699,9 +1709,14 @@ void video_retrace() {
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
@@ -1078,7 +1097,7 @@ index 8fa3ddb..3b1fae6 100644
      SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
      bool debug = std::getenv("WIIKIT_GLDEBUG") != nullptr;
      if (debug) SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
-@@ -1714,7 +1724,7 @@ void video_run(const char* title) {
+@@ -1714,7 +1729,7 @@ void video_run(const char* title) {
      win = SDL_CreateWindow(title, w0, h0, wflags);
      if (!win) rt_die("video: SDL_CreateWindow: %s", SDL_GetError());
      SDL_GLContext ctx = SDL_GL_CreateContext(win);
