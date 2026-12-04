@@ -23,6 +23,7 @@ if [ ! -d wiikit ]; then
     git -C "$FAST" show 9a2f8d1d:patches/wiikit-android-and-image.patch | git -C wiikit apply
     git -C wiikit apply "$HERE/wiikit-pandora.patch"
 fi
+ln -sfn "$FAST"/menu/menu.{cpp,h} wiikit/runtime/      # the settings menu every game shares
 cp -n "$FAST"/.cache/dolphin-data/GC/* build/fonts/ || true
 [ $# -lt 1 ] || python "$FAST/tools/prepare_disc.py" "$1" build/extract
 echo "bdbd1e9153220a3a0b092f8319127f59093d3c16  build/extract/sys/main.dol" | sha1sum -c --quiet ||

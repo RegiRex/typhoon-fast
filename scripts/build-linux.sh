@@ -35,6 +35,7 @@ apply() {   # apply DIR PATCH
 }
 apply "$PORT/wiikit" "$ROOT/patches/wiikit-android-and-image.patch"
 apply "$PORT" "$ROOT/patches/port-effects.patch"
+ln -sfn "$ROOT"/menu/menu.{cpp,h} "$PORT/wiikit/runtime/"      # the settings menu every game shares
 
 # A private Python with the two helpers the tools want: pycryptodome makes
 # disc decryption fast (pure Python is ~0.5 MB/s), ninja runs the C++ build.

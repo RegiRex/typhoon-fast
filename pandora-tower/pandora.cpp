@@ -1,4 +1,5 @@
 // Pandora's Tower: the game's own layer on top of wiikit.
+#include "menu.h"
 #include "rt.h"
 #include "video.h"
 #include "ppc.h"
@@ -12,6 +13,9 @@
 #include <vector>
 
 namespace {
+MenuName m_name("Pandora's Tower");
+MenuAdd m_fps({"fps", "Unlock Frame Cap", "Real game frames a second. Scenes with speech stay at 60. Some timers and effects may still run fast above 60.",
+               {{"0", "60 (normal)"}, {"90", "90"}, {"120", "120"}, {"144", "144"}, {"165", "165"}, {"240", "240"}}, "0"});
 // The game updates 60 times a second and draws every second update: its main
 // object (pointer at 0x807F2058) holds the frames drawn a second at +0x438.
 // 60 there draws every update, at the same game speed. PANDORA_FPS=30: as on

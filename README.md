@@ -48,9 +48,14 @@ is the Classic Controller; the keyboard map is written to
 `scripts/run-linux.sh` opens a menu first: internal resolution, graphics card,
 full screen, anisotropic filtering, and the game's own focus blur, motion blur
 and glow. Keyboard, mouse or gamepad. The choices are kept; `MENU=0` skips the
-menu and uses them. The menu is part of the runtime (`wiiboot --menu`), so other
-games built on wiikit and the Android app can use it too; a game adds its own
-settings with `MenuAdd`.
+menu and uses them. Pandora's Tower opens the same menu.
+
+**Every game built here gets this menu.** It is one copy, in `menu/`. For a new game:
+
+1. Start from the wiikit in `pandora-tower/` (its patch has the menu's hooks in `wiiboot.cpp`, frame generation and
+   shader preparing), and link `menu/menu.cpp` and `menu/menu.h` into `wiikit/runtime/` as `pandora-tower/build.sh` does.
+2. Have its run script start `wiiboot ... --menu` (`--settings` to skip the menu).
+3. Add the game's own settings with `MenuAdd`, and its name with `MenuName` (see `pandora.cpp`).
 
 The Wii's deflicker filter (the soft look of its video output) is never applied:
 the game asks for it on every frame and the renderer ignores the request.

@@ -7,11 +7,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 [ -d "$HERE/../scripts" ] && DEF="$HERE/../../pandora-tower" || DEF="$HERE/.."
 WORK="$(realpath -m "${WORK:-$DEF}")"
 cd "$WORK/build/run1"
-# The NVIDIA chip if there is one (GPU=builtin for the other). The last run's
-# speed and late frames are in $WORK/build/last-run.log.
-NV=/usr/share/glvnd/egl_vendor.d/10_nvidia.json
-if [ "${GPU:-nvidia}" = nvidia ] && [ -e "$NV" ] && [ -e /dev/nvidia0 ]; then
-    export __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia __EGL_VENDOR_LIBRARY_FILENAMES="$NV"
-fi
+# Opens the settings menu first; MENU=0 plays with the settings of the last time.
+# Options given here win over the menu's. The last run's speed and late frames are in $WORK/build/last-run.log.
+[ "${MENU:-1}" = 0 ] && ASK=--settings || ASK=--menu
+export __GL_THREADED_OPTIMIZATIONS="${__GL_THREADED_OPTIMIZATIONS:-0}"   # as this game was tuned
 WIIKIT_PERF=1 exec ../recomp-build/wiiboot ../extract --image "$(cat ../extract/image.txt)" \
-    --symbols ../recomp/symbols.tsv --nand ../nand --fonts ../fonts --shader-list "$HERE/shaderlist.txt" "$@" > ../last-run.log 2>&1
+    --symbols ../recomp/symbols.tsv --nand ../nand --fonts ../fonts "$ASK" --shader-list "$HERE/shaderlist.txt" "$@" > ../last-run.log 2>&1
