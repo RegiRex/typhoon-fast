@@ -26,7 +26,7 @@ void frame_rate() {
 // swinging now and then: the same moving test every time, with no one playing.
 void tour();
 // Speed tests. PANDORA_WHERE=1 logs the hero's place twice a second. PANDORA_WATCH=OFFSET,SIZE,FILE
-// (hex, in the hero's object) lists the code that writes there, from when the walk starts.
+// (hex, in the hero's object; with ,abs an address; with ,body in his scene node) lists the code that writes there, from when the walk starts.
 void where() {
     static const char* log = std::getenv("PANDORA_WHERE");
     static const char* watch = std::getenv("PANDORA_WATCH");
@@ -66,6 +66,7 @@ void where() {
         target = d.r[3] + off;
         if (log) rt_log("where: body %08X of %08X by %08X", d.r[3], a, ld32(ld32(a + 4) + 0x50));
     }
+    if (std::strstr(watch, "abs")) target = off;       // an address, not a place in his object
     if (watched != target) { watched = target; rt_watch(target, size); report = t + 10; }
     if (t > report) { report = t + 10; rt_watch_report(file); }
 }
@@ -76,7 +77,13 @@ void where() {
 // PANDORA_SPEED=X: that speed instead (a test).
 void game_speed() {
     static const char* e = std::getenv("PANDORA_SPEED");
-    if (!e && rt_step_rate() <= 0) return;
+    if (!e && rt_step_rate_asked() <= 0) return;
+    // Scenes play to recorded speech and do not follow the clock: 60 steps a second through them.
+    // One is on while the scripts' manager (r13-0x684C) has a script running, at +0x68; that is so
+    // through loading and short moments in play as well. PANDORA_SCENES=fast: no such hold.
+    static const char* scenes = std::getenv("PANDORA_SCENES");
+    uint32_t mgr = ld32(0x807F79C0u - 0x684C);
+    rt_step_hold(mgr && ld32(mgr + 0x68) && !(scenes && !std::strcmp(scenes, "fast")));
     uint32_t clock = ld32(0x807F79C0u - 0x5DA0);
     if (!clock) return;
     // The game sets this speed too (slow motion): what is there and is not ours is the game's.
@@ -91,8 +98,23 @@ void game_speed() {
     st32(clock + 4, w);
     st32(clock + 0x20, ld32(clock + 0x20) | 1);
 }
+void peek() {
+    static const char* e = std::getenv("PANDORA_PEEK");
+    if (!e) return;
+    static const auto t0 = std::chrono::steady_clock::now();
+    static double next = 0;
+    double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (t < next) return;
+    next = t + 2;
+    uint32_t m = ld32(0x807F79C0u + (uint32_t)std::strtol(e, nullptr, 0));
+    if (!m) return;
+    char line[0x200 * 2 + 1];
+    for (int i = 0; i < 0x200; ++i) std::snprintf(line + i * 2, 3, "%02X", ld8(m + i));
+    rt_log("peek: %.0f %08X %s", t, m, line);
+}
 void controls(int chan, ClassicState& s) {
     if (chan) return;
+    peek();
     tour();
     where();
     static const char* rates = std::getenv("PANDORA_RATES");   // a file: see rt_rates

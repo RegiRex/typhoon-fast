@@ -708,10 +708,18 @@ index e2519e6..207b938 100644
      // driver and to the shader cache (debugging: a first run's links, where
      // the driver's own cache has seen them all)
 diff --git i/runtime/hw.cpp w/runtime/hw.cpp
-index fbd8e9f..eb01496 100644
+index fbd8e9f..bf0bc2c 100644
 --- i/runtime/hw.cpp
 +++ w/runtime/hw.cpp
-@@ -276,7 +276,14 @@ PPCFunc orig_AIDHandler;
+@@ -24,6 +24,7 @@
+ // WIIKIT_DSPDBG=1 in the environment traces the DSP's mails and control.
+ #include "disc.h"
+ #include "rt.h"
++#include <atomic>
+ #include "video.h"
+ #include <chrono>
+ #include <cstdlib>
+@@ -276,7 +277,14 @@ PPCFunc orig_AIDHandler;
  // interrupt for it: AX marks the DSP free there, and at an AI interrupt that
  // comes first it skips the frame (on the console the DSP is done long before
  // the next block, never so).
@@ -726,7 +734,7 @@ index fbd8e9f..eb01496 100644
      return dsp_ucode != Ucode::AX || (dsp_frames != ai_frames_then && !(dsp_cr & DSP_DSPINT));
  }
  void ai_dma_block() {                                // a block starts: its samples play, interrupt
-@@ -289,6 +296,8 @@ void ai_dma_block() {                                // a block starts: its samp
+@@ -289,6 +297,8 @@ void ai_dma_block() {                                // a block starts: its samp
      // AI would play the previous frame again, a 3 ms buzz: such a block is
      // not played.
      static uint64_t stale = 0;
@@ -735,7 +743,7 @@ index fbd8e9f..eb01496 100644
      bool fresh = ai_frame_ready();
      ai_frames_then = dsp_frames;
      if (fresh) audio_play(host(virt(addr)), (uint32_t)bytes / 4, rate);
-@@ -850,7 +859,11 @@ void ppc_wpar_write(uint32_t) { gathered = 0; }
+@@ -850,7 +860,11 @@ void ppc_wpar_write(uint32_t) { gathered = 0; }
  
  void ppc_mmio_write(uint32_t a, uint32_t v, int size) {
      if ((a & 0xFFFFF000u) == 0xCC008000u) {
@@ -748,7 +756,7 @@ index fbd8e9f..eb01496 100644
          if (gathered >= 32) {
              {
                  std::lock_guard<std::recursive_mutex> lk(g_hw);
-@@ -1012,7 +1025,35 @@ void hw_run_locked(const std::function<void()>& fn) {
+@@ -1012,7 +1026,40 @@ void hw_run_locked(const std::function<void()>& fn) {
  std::chrono::nanoseconds hw_vi_field_period() {
      std::lock_guard<std::recursive_mutex> lk(g_hw);
      ViTiming t = vi_timing();
@@ -764,10 +772,15 @@ index fbd8e9f..eb01496 100644
 +// The step rate asked for: --fps N, or WIIKIT_HZ=N. 0: the console's own.
 +static double g_step_rate = -1;
 +void rt_set_step_rate(double hz) { g_step_rate = hz > 0 ? std::max(10.0, hz) : 0; }
-+double rt_step_rate() {
++static std::atomic<bool> g_step_hold{false};
++double rt_step_rate_asked() {
 +    if (g_step_rate < 0) g_step_rate = std::getenv("WIIKIT_HZ") ? std::max(10.0, std::atof(std::getenv("WIIKIT_HZ"))) : 0;
 +    return g_step_rate;
 +}
++// A game layer holds the rate at the console's own through what it has not taught to keep time,
++// such as scenes played to recorded speech.
++void rt_step_hold(bool hold) { g_step_hold = hold; }
++double rt_step_rate() { return g_step_hold ? 0 : rt_step_rate_asked(); }
 +// For a game layer to call once a game step: how long the game's steps really take now, as a share
 +// of the 1/NOMINAL_HZ s the game takes them to be. 1 with no step rate set. Measured, not assumed,
 +// so a computer that cannot keep the rate asked for still plays at the right speed; it follows a
@@ -904,10 +917,10 @@ index 99351d5..fce3565 100644
 +}
  static inline void ps_set(PPCContext& c, int d, double a, double b) { c.f[d] = rs(a); c.ps1[d] = rs(b); }
 diff --git i/runtime/rt.h w/runtime/rt.h
-index daf73d5..6f01f42 100644
+index daf73d5..5a7cee4 100644
 --- i/runtime/rt.h
 +++ w/runtime/rt.h
-@@ -103,6 +103,18 @@ void wpad_set_classic(bool on);
+@@ -103,6 +103,20 @@ void wpad_set_classic(bool on);
  // A game that plays with the Remote and the Nunchuk: one on channel 0.
  void wpad_set_nunchuk(bool on);
  void wpad_set_classic_filter(WpadClassicFilter f);
@@ -920,7 +933,9 @@ index daf73d5..6f01f42 100644
 +// "Unlock Frame Cap" (hw.cpp): the game steps this many times a second (0: as on the console), and a
 +// game layer asks each step how long its steps take against the length the game assumes.
 +void rt_set_step_rate(double hz);
-+double rt_step_rate();
++double rt_step_rate();                             // 0 while held
++double rt_step_rate_asked();
++void rt_step_hold(bool hold);
 +double rt_step_scale(double nominal_hz, double longest = 1.0);
 +void rt_rates(const char* path, double start, int count);   // watch.cpp: how fast each word changes
  void wpad_filter_classic(int chan, ClassicState& s);  // the port's filter, if it has one
@@ -940,7 +955,7 @@ index 79e29a4..01a6bb2 100644
  find_package(SDL3 REQUIRED CONFIG)
  target_link_libraries(wiikit_hw PUBLIC SDL3::SDL3)
 diff --git i/runtime/video.cpp w/runtime/video.cpp
-index 7b3185a..980f76e 100644
+index 7b3185a..7766b51 100644
 --- i/runtime/video.cpp
 +++ w/runtime/video.cpp
 @@ -29,9 +29,17 @@
@@ -2074,7 +2089,30 @@ index 7b3185a..980f76e 100644
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1744,6 +2550,16 @@ void video_run(const char* title) {
+@@ -1716,7 +2522,9 @@ void video_run(const char* title) {
+     // fullscreen is SDL's borderless one at the desktop's mode: the other
+     // windows stay, and the picture keeps its shape with bars at the sides
+     int w0 = opt.window_w ? opt.window_w : (opt.widescreen ? 1280 : 960), h0 = opt.window_h ? opt.window_h : 720;
+-    SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
++    // Every pixel of a screen the desktop scales (a 4K panel at 2x): without this the window is
++    // drawn at half the lines and the desktop blows it up, which blurs it.
++    SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+     if (opt.fullscreen) wflags |= SDL_WINDOW_FULLSCREEN;
+     win = SDL_CreateWindow(title, w0, h0, wflags);
+     if (!win) rt_die("video: SDL_CreateWindow: %s", SDL_GetError());
+@@ -1734,16 +2542,26 @@ void video_run(const char* title) {
+     load_keys(opt.keys.empty() ? std::string("keys.txt") : opt.keys);
+     if (opt.scale <= 0) {
+         // enough EFB lines for the screen's height at the window's first
+-        // size: 3 for 1080 or 1440 lines, 2 for 720
++        // size: 3 for 1080 or 1440 lines, 2 for 720, 5 for 2160
+         int ww = 0, wh = 0;
+         SDL_GetWindowSizeInPixels(win, &ww, &wh);
+         float aspect = opt.widescreen ? 16.0f / 9 : 4.0f / 3;
+         float sh = std::min((float)wh, (float)ww / aspect);
+-        S = std::clamp((int)std::ceil(sh / 480 - 0.01f), 1, 4);
++        S = std::clamp((int)std::ceil(sh / 480 - 0.01f), 1, 5);
+     }
      rt_log("video: internal resolution x%d (EFB %d x %d)", S, EFB_W * S, EFB_H * S);
      setup();
      warm_start();
@@ -2091,7 +2129,7 @@ index 7b3185a..980f76e 100644
  
      auto t0 = Clock::now(), t_title = t0;
      uint64_t frames_then = 0;
-@@ -1791,6 +2607,12 @@ void video_run(const char* title) {
+@@ -1791,6 +2609,12 @@ void video_run(const char* title) {
              std::_Exit(0);
          }
          update_pad();
@@ -2104,7 +2142,7 @@ index 7b3185a..980f76e 100644
          {
              bool rel = want_relative && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS);
              if (rel != SDL_GetWindowRelativeMouseMode(win)) SDL_SetWindowRelativeMouseMode(win, rel);
-@@ -1812,7 +2634,19 @@ void video_run(const char* title) {
+@@ -1812,7 +2636,19 @@ void video_run(const char* title) {
                  double vtx = ms(g_vperf.vtx), tex = ms(g_vperf.tex), wait = ms(g_vperf.wait), draw = ms(g_vperf.draw),
                         pres = ms(g_vperf.present);
                  rt_log("perf: %.1f fps; frame %.1f ms; game thread: vertices %.1f, textures %.1f, waiting for the renderer %.1f; "
@@ -2125,7 +2163,7 @@ index 7b3185a..980f76e 100644
              }
              frames_then = cnt.frames;
              t_title = now;
-@@ -1830,19 +2664,37 @@ void video_run(const char* title) {
+@@ -1830,19 +2666,37 @@ void video_run(const char* title) {
              if (c.readback) { if (c.copy) copy_readback(c.copy); else efb_readback(); busy = true; continue; }
              auto te = Clock::now();
              exec(c.data);

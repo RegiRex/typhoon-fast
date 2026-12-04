@@ -94,6 +94,12 @@ Nothing here changes the game unless one of these is given.
   speed at the rate it does reach. The hero runs 4.7 to 4.9 units a second at 90, 108 and 145 steps
   a second, as at 60 (7.7 at 120 without the clock). Step counters and whatever else ignores the
   clock still run faster: not yet put right. Below 60 the game slows down, as before.
+- Scenes do not follow the clock (their speech is recorded): while the scripts' manager has a script
+  running the rate is held at 60 (`rt_step_hold`). `PANDORA_SCENES=fast` leaves them fast, to test.
+- `launcher.py` is a small window (GTK 4) for these choices: frame cap, resolution, frame generation,
+  full screen, preparing shaders. It keeps them in `build/launcher.json` and starts `run.sh`.
+- The window now asks for every pixel of a screen the desktop scales (a 4K panel at 2x was drawn at
+  1080 lines and blown up), and the automatic resolution goes up to 5x for it.
 - `WIIKIT_HZ=N` is the same step rate as a variable; `PANDORA_SPEED=X` sets the clock by hand.
 - `PANDORA_WHERE=1` logs the hero's place twice a second; `tools/speed.py LOG` gives his speed.
 - `PANDORA_WATCH=OFFSET,SIZE,FILE[,body]` lists the code that writes part of the hero's object (or of
