@@ -69,17 +69,25 @@ void where() {
     if (watched != target) { watched = target; rt_watch(target, size); report = t + 10; }
     if (t > report) { report = t + 10; rt_watch_report(file); }
 }
-// The engine's own clock (pointer at r13-0x5DA0): +4 is its speed, 1 as shipped, which the
-// game multiplies into each step's length (1/60 s); bit 0 of +0x20 asks it to work that out again.
-// PANDORA_SPEED=X sets it (a test).
+// Unlock Frame Cap. The engine has its own clock (pointer at r13-0x5DA0), the one it slows for slow
+// motion: +4 is its speed, 1 as shipped, which the game multiplies into each step's length (1/60 s);
+// bit 0 of +0x20 asks it to work the rest out again. With --fps N the game steps N times a second
+// and the clock runs at the real length of a step over 1/60 s, so the game keeps its speed.
+// PANDORA_SPEED=X: that speed instead (a test).
 void game_speed() {
     static const char* e = std::getenv("PANDORA_SPEED");
-    if (!e) return;
-    static const float want = (float)std::atof(e);
+    if (!e && rt_step_rate() <= 0) return;
     uint32_t clock = ld32(0x807F79C0u - 0x5DA0);
     if (!clock) return;
-    uint32_t w; std::memcpy(&w, &want, 4);
-    if (ld32(clock + 4) == w) return;
+    // The game sets this speed too (slow motion): what is there and is not ours is the game's.
+    static uint32_t ours = 0;
+    static float games = 1;
+    uint32_t w = ld32(clock + 4);
+    if (w != ours) std::memcpy(&games, &w, 4);
+    float want = games * (e ? (float)std::atof(e) : (float)rt_step_scale(60));
+    std::memcpy(&w, &want, 4);
+    if (w == ours && ld32(clock + 4) == w) return;
+    ours = w;
     st32(clock + 4, w);
     st32(clock + 0x20, ld32(clock + 0x20) | 1);
 }

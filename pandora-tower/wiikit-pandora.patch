@@ -708,7 +708,7 @@ index e2519e6..207b938 100644
      // driver and to the shader cache (debugging: a first run's links, where
      // the driver's own cache has seen them all)
 diff --git i/runtime/hw.cpp w/runtime/hw.cpp
-index fbd8e9f..706d4d2 100644
+index fbd8e9f..eb01496 100644
 --- i/runtime/hw.cpp
 +++ w/runtime/hw.cpp
 @@ -276,7 +276,14 @@ PPCFunc orig_AIDHandler;
@@ -748,15 +748,40 @@ index fbd8e9f..706d4d2 100644
          if (gathered >= 32) {
              {
                  std::lock_guard<std::recursive_mutex> lk(g_hw);
-@@ -1012,7 +1025,10 @@ void hw_run_locked(const std::function<void()>& fn) {
+@@ -1012,7 +1025,35 @@ void hw_run_locked(const std::function<void()>& fn) {
  std::chrono::nanoseconds hw_vi_field_period() {
      std::lock_guard<std::recursive_mutex> lk(g_hw);
      ViTiming t = vi_timing();
 -    return std::chrono::nanoseconds((int64_t)(t.halflines * (double)t.hlw / t.sample_hz * 1e9));
-+    // WIIKIT_HZ=N (debugging): retraces N times a second instead. A game that steps once
-+    // a retrace then runs N/60 times as fast: what a port must put right to draw more frames.
-+    static const double k = std::getenv("WIIKIT_HZ") ? 59.94 / std::max(1.0, std::atof(std::getenv("WIIKIT_HZ"))) : 1;
++    // With a step rate set (rt_set_step_rate), that many retraces a second instead. A game that steps
++    // once a retrace then runs faster by as much, unless its game layer shortens each step to match
++    // (rt_step_scale): the "Unlock Frame Cap" setting.
++    double hz = rt_step_rate();
++    double k = hz > 0 ? 59.94 / hz : 1;
 +    return std::chrono::nanoseconds((int64_t)(k * t.halflines * (double)t.hlw / t.sample_hz * 1e9));
++}
++
++// The step rate asked for: --fps N, or WIIKIT_HZ=N. 0: the console's own.
++static double g_step_rate = -1;
++void rt_set_step_rate(double hz) { g_step_rate = hz > 0 ? std::max(10.0, hz) : 0; }
++double rt_step_rate() {
++    if (g_step_rate < 0) g_step_rate = std::getenv("WIIKIT_HZ") ? std::max(10.0, std::atof(std::getenv("WIIKIT_HZ"))) : 0;
++    return g_step_rate;
++}
++// For a game layer to call once a game step: how long the game's steps really take now, as a share
++// of the 1/NOMINAL_HZ s the game takes them to be. 1 with no step rate set. Measured, not assumed,
++// so a computer that cannot keep the rate asked for still plays at the right speed; it follows a
++// change over about ten steps. Never above LONGEST: longer steps than the game was made for can
++// send things through walls.
++double rt_step_scale(double nominal_hz, double longest) {
++    if (rt_step_rate() <= 0) return 1;
++    static auto last = std::chrono::steady_clock::now();
++    static double mean = 1 / rt_step_rate();
++    auto now = std::chrono::steady_clock::now();
++    double dt = std::chrono::duration<double>(now - last).count();
++    last = now;
++    if (dt < 0.25) mean += (dt - mean) * 0.1;          // not a loading pause
++    return std::min(longest, std::max(0.1, mean * nominal_hz));
  }
  
  uint8_t aram_read(uint32_t addr) {
@@ -879,10 +904,10 @@ index 99351d5..fce3565 100644
 +}
  static inline void ps_set(PPCContext& c, int d, double a, double b) { c.f[d] = rs(a); c.ps1[d] = rs(b); }
 diff --git i/runtime/rt.h w/runtime/rt.h
-index daf73d5..530274e 100644
+index daf73d5..6f01f42 100644
 --- i/runtime/rt.h
 +++ w/runtime/rt.h
-@@ -103,6 +103,13 @@ void wpad_set_classic(bool on);
+@@ -103,6 +103,18 @@ void wpad_set_classic(bool on);
  // A game that plays with the Remote and the Nunchuk: one on channel 0.
  void wpad_set_nunchuk(bool on);
  void wpad_set_classic_filter(WpadClassicFilter f);
@@ -892,6 +917,11 @@ index daf73d5..530274e 100644
 +// and append the list to a file (watch.cpp). Slow: for finding what moves a value each step.
 +void rt_watch(uint32_t addr, uint32_t size);
 +void rt_watch_report(const char* path);
++// "Unlock Frame Cap" (hw.cpp): the game steps this many times a second (0: as on the console), and a
++// game layer asks each step how long its steps take against the length the game assumes.
++void rt_set_step_rate(double hz);
++double rt_step_rate();
++double rt_step_scale(double nominal_hz, double longest = 1.0);
 +void rt_rates(const char* path, double start, int count);   // watch.cpp: how fast each word changes
  void wpad_filter_classic(int chan, ClassicState& s);  // the port's filter, if it has one
  
@@ -2343,7 +2373,7 @@ index 0000000..6701963
 +void rt_watch_report(const char*) {}
 +#endif
 diff --git i/runtime/wiiboot.cpp w/runtime/wiiboot.cpp
-index 1596705..58c7649 100644
+index 1596705..54532fc 100644
 --- i/runtime/wiiboot.cpp
 +++ w/runtime/wiiboot.cpp
 @@ -45,6 +45,7 @@
@@ -2354,12 +2384,13 @@ index 1596705..58c7649 100644
      if (argc < 2) {
          std::fprintf(stderr, "usage: wiiboot EXTRACT_DIR [--nand DIR] [--fonts DIR] [--symbols symbols.tsv] "
                               "[--mmio-log] [--watch SECONDS]\n"
-@@ -87,6 +88,8 @@ int main(int argc, char** argv) {
+@@ -87,6 +88,9 @@ int main(int argc, char** argv) {
              ++i;
          } else if (!std::strcmp(argv[i], "--fullscreen")) vo.fullscreen = true;
          else if (!std::strcmp(argv[i], "--keys") && i + 1 < argc) vo.keys = argv[++i];
 +        else if (!std::strcmp(argv[i], "--prepare-shaders")) vo.prepare_shaders = true;
 +        else if (!std::strcmp(argv[i], "--smooth")) vo.smooth = true;
++        else if (!std::strcmp(argv[i], "--fps") && i + 1 < argc) rt_set_step_rate(std::atof(argv[++i]));
          else if (!std::strcmp(argv[i], "--shader-list") && i + 1 < argc) vo.shader_lists.push_back(argv[++i]);
          else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) {
              std::string m = argv[++i];

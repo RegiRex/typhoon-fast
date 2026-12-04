@@ -86,13 +86,15 @@ published with them.
 ## Frame rate apart from game speed (work in progress)
 
 The aim is the "Unlock Frame Cap" setting: more real game steps a second at the same game speed.
-Nothing here changes the game unless one of these is set.
+Nothing here changes the game unless one of these is given.
 
-- `WIIKIT_HZ=N` steps the game N times a second instead of 60 (wiikit, hw.cpp).
-- `PANDORA_SPEED=X` sets the speed of the engine's own clock, the one it uses for slow motion.
-  `WIIKIT_HZ=120 PANDORA_SPEED=0.5` moves the hero at his normal speed (4.8 to 5.0 units a second
-  measured both ways, 7.7 without the clock). Step counters and whatever else ignores this clock
-  still run double.
+- `run.sh --fps N` steps the game N times a second instead of 60 (wiikit: `rt_set_step_rate`), and
+  the game layer sets the engine's own clock, the one the game uses for slow motion, to the measured
+  length of a step over 1/60 s (`rt_step_scale`). A computer that cannot reach N plays at the right
+  speed at the rate it does reach. The hero runs 4.7 to 4.9 units a second at 90, 108 and 145 steps
+  a second, as at 60 (7.7 at 120 without the clock). Step counters and whatever else ignores the
+  clock still run faster: not yet put right. Below 60 the game slows down, as before.
+- `WIIKIT_HZ=N` is the same step rate as a variable; `PANDORA_SPEED=X` sets the clock by hand.
 - `PANDORA_WHERE=1` logs the hero's place twice a second; `tools/speed.py LOG` gives his speed.
 - `PANDORA_WATCH=OFFSET,SIZE,FILE[,body]` lists the code that writes part of the hero's object (or of
   the scene node his place is kept in), with `rt_watch` (wiikit, watch.cpp); `tools/chains.py
