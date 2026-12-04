@@ -25,9 +25,71 @@ void frame_rate() {
 // PANDORA_WALK=SECONDS: from then on the hero runs in a slowly turning circle,
 // swinging now and then: the same moving test every time, with no one playing.
 void tour();
+// Speed tests. PANDORA_WHERE=1 logs the hero's place twice a second. PANDORA_WATCH=OFFSET,SIZE,FILE
+// (hex, in the hero's object) lists the code that writes there, from when the walk starts.
+void where() {
+    static const char* log = std::getenv("PANDORA_WHERE");
+    static const char* watch = std::getenv("PANDORA_WATCH");
+    static const char* walk = std::getenv("PANDORA_WALK");
+    if (!log && !watch) return;
+    static const auto t0 = std::chrono::steady_clock::now();
+    static double next = 0, report = 0;
+    static uint32_t watched = 0;
+    static unsigned long steps = 0;
+    ++steps;
+    double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (t < next) return;
+    next = t + 0.5;
+    PPCContext c = *wpad_context_get();
+    uint32_t back = c.r[1];
+    c.r[1] = (c.r[1] - 0x200) & ~15u;
+    st32(c.r[1], back);
+    uint32_t mgr = ld32(0x807F79C0u - 0x5E00);
+    if (!mgr) return;
+    c.r[3] = mgr; c.r[4] = 1; c.r[5] = 0;
+    ppc_call_indirect(c, 0x803E2678u);
+    uint32_t h = c.r[3];
+    if (!h) return;
+    float p[3];
+    for (int i = 0; i < 3; ++i) { uint32_t w = ld32(h + 0x114 + i * 4); std::memcpy(&p[i], &w, 4); }
+    if (log) rt_log("where: %.2f steps %lu obj %08X pos %.3f %.3f %.3f", t, steps, h, p[0], p[1], p[2]);
+    if (!watch || t < (walk ? std::atof(walk) : 0)) return;
+    unsigned off = 0, size = 0; char file[256] = "watch.txt";
+    std::sscanf(watch, "%x,%x,%255[^,]", &off, &size, file);
+    uint32_t target = h + off;
+    if (std::strstr(watch, "body")) {                  // where the game copies his place from
+        uint32_t o = ld32(h + 0x128), a = o ? ld32(ld32(o) + 0x4C) : 0;
+        if (!a) return;
+        PPCContext d = c;
+        d.r[3] = a;
+        ppc_call_indirect(d, ld32(ld32(a + 4) + 0x50));       // his matrix: place at +0xC, +0x1C, +0x2C
+        target = d.r[3] + off;
+        if (log) rt_log("where: body %08X of %08X by %08X", d.r[3], a, ld32(ld32(a + 4) + 0x50));
+    }
+    if (watched != target) { watched = target; rt_watch(target, size); report = t + 10; }
+    if (t > report) { report = t + 10; rt_watch_report(file); }
+}
+// The engine's own clock (pointer at r13-0x5DA0): +4 is its speed, 1 as shipped, which the
+// game multiplies into each step's length (1/60 s); bit 0 of +0x20 asks it to work that out again.
+// PANDORA_SPEED=X sets it (a test).
+void game_speed() {
+    static const char* e = std::getenv("PANDORA_SPEED");
+    if (!e) return;
+    static const float want = (float)std::atof(e);
+    uint32_t clock = ld32(0x807F79C0u - 0x5DA0);
+    if (!clock) return;
+    uint32_t w; std::memcpy(&w, &want, 4);
+    if (ld32(clock + 4) == w) return;
+    st32(clock + 4, w);
+    st32(clock + 0x20, ld32(clock + 0x20) | 1);
+}
 void controls(int chan, ClassicState& s) {
     if (chan) return;
     tour();
+    where();
+    static const char* rates = std::getenv("PANDORA_RATES");   // a file: see rt_rates
+    if (rates) rt_rates(rates, 46, 16);
+    game_speed();
     frame_rate();                                      // the game reads its controller once an update
     static const char* walk = std::getenv("PANDORA_WALK");
     if (!walk) return;

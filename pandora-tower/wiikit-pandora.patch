@@ -879,18 +879,36 @@ index 99351d5..fce3565 100644
 +}
  static inline void ps_set(PPCContext& c, int d, double a, double b) { c.f[d] = rs(a); c.ps1[d] = rs(b); }
 diff --git i/runtime/rt.h w/runtime/rt.h
-index daf73d5..ea45e45 100644
+index daf73d5..530274e 100644
 --- i/runtime/rt.h
 +++ w/runtime/rt.h
-@@ -103,6 +103,8 @@ void wpad_set_classic(bool on);
+@@ -103,6 +103,13 @@ void wpad_set_classic(bool on);
  // A game that plays with the Remote and the Nunchuk: one on channel 0.
  void wpad_set_nunchuk(bool on);
  void wpad_set_classic_filter(WpadClassicFilter f);
 +struct PPCContext;
 +const PPCContext* wpad_context_get();              // the caller's context, inside a filter
++// Debugging: note every piece of code that writes guest memory ADDR..ADDR+SIZE (size 0: stop),
++// and append the list to a file (watch.cpp). Slow: for finding what moves a value each step.
++void rt_watch(uint32_t addr, uint32_t size);
++void rt_watch_report(const char* path);
++void rt_rates(const char* path, double start, int count);   // watch.cpp: how fast each word changes
  void wpad_filter_classic(int chan, ClassicState& s);  // the port's filter, if it has one
  
  // ---- audio (ax.cpp, audio.cpp) --------------------------------------------------------
+diff --git i/runtime/runtime.cmake w/runtime/runtime.cmake
+index 79e29a4..01a6bb2 100644
+--- i/runtime/runtime.cmake
++++ w/runtime/runtime.cmake
+@@ -10,7 +10,7 @@ set(_rt ${CMAKE_CURRENT_LIST_DIR})
+ add_library(wiikit_core OBJECT ${_rt}/core.cpp ${_rt}/mem.cpp ${_rt}/rso.cpp)
+ add_library(wiikit_stub OBJECT ${_rt}/services_stub.cpp)
+ add_library(wiikit_hw OBJECT ${_rt}/os.cpp ${_rt}/hw.cpp ${_rt}/gx.cpp ${_rt}/ios.cpp ${_rt}/sysconf.cpp
+-            ${_rt}/disc.cpp ${_rt}/image.cpp ${_rt}/boot.cpp ${_rt}/wpad.cpp ${_rt}/ax.cpp ${_rt}/audio.cpp
++            ${_rt}/disc.cpp ${_rt}/image.cpp ${_rt}/boot.cpp ${_rt}/watch.cpp ${_rt}/wpad.cpp ${_rt}/ax.cpp ${_rt}/audio.cpp
+             ${_rt}/video.cpp ${_rt}/gles.cpp ${_rt}/gxshader.cpp ${_rt}/gxtex.cpp)
+ find_package(SDL3 REQUIRED CONFIG)
+ target_link_libraries(wiikit_hw PUBLIC SDL3::SDL3)
 diff --git i/runtime/video.cpp w/runtime/video.cpp
 index 7b3185a..980f76e 100644
 --- i/runtime/video.cpp
@@ -2146,6 +2164,184 @@ index 3853216..a00a851 100644
  // thread) until the window is closed; the game runs on its own threads.
  void video_run(const char* title);
 +int video_link_worker(const char* cache);      // main() of a process that links programs for another
+diff --git i/runtime/watch.cpp w/runtime/watch.cpp
+new file mode 100644
+index 0000000..6701963
+--- /dev/null
++++ w/runtime/watch.cpp
+@@ -0,0 +1,172 @@
++// wiikit runtime: who writes this memory? A debugging tool for finding the code that moves
++// something a fixed amount every step (rt.h: rt_watch). The page is made read-only; a write
++// faults, the writer is noted, the page opens for that one instruction and closes again.
++// Linux on x86-64 only; elsewhere it does nothing.
++#include "rt.h"
++#include "ppc.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <chrono>
++#include <cmath>
++#include <vector>
++
++// How fast does every word of memory change? Call once a step: from START seconds on it looks at
++// all of memory once a second, COUNT times, then writes PATH: for each word that changed in at least
++// half the looks, its address, in how many, and its mean change a second read as a whole number and
++// as a real one. Two runs at different step rates, compared (tools/rates.py), show what is tied to
++// the step: a rate that doubles with the step rate.
++void rt_rates(const char* path, double start, int count) {
++    struct Region { uint32_t base, size; };
++    static const Region regions[] = {{0x80000000u, 0x01800000u}, {0x90000000u, 0x08000000u}};
++    static std::vector<uint32_t> prev[2];
++    static std::vector<float> irate[2], frate[2];
++    static std::vector<uint16_t> changes[2];
++    static int looks = -1;
++    static const auto t0 = std::chrono::steady_clock::now();
++    static double next = start, last = 0;
++    if (looks > count) return;
++    double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
++    if (t < next) return;
++    next = t + 1;
++    double dt = t - last;
++    last = t;
++    ++looks;
++    for (int r = 0; r < 2; ++r) {
++        size_t n = regions[r].size / 4;
++        const uint8_t* m = g_mem + regions[r].base;
++        if (looks == 0) {
++            if (r == 1 && !std::getenv("WIIKIT_MEM2")) n /= 2;
++            prev[r].resize(n); irate[r].assign(n, 0); frate[r].assign(n, 0); changes[r].assign(n, 0);
++            std::memcpy(prev[r].data(), m, n * 4);
++            continue;
++        }
++        n = prev[r].size();
++        for (size_t i = 0; i < n; ++i) {
++            uint32_t now; std::memcpy(&now, m + i * 4, 4);
++            if (now == prev[r][i]) continue;
++            uint32_t a = PPC_BSWAP32(prev[r][i]), b = PPC_BSWAP32(now);
++            prev[r][i] = now;
++            ++changes[r][i];
++            double d = std::fabs((double)(int32_t)b - (double)(int32_t)a);
++            irate[r][i] += (float)(std::fmin(d, 1e6) / dt);
++            float fa, fb; std::memcpy(&fa, &a, 4); std::memcpy(&fb, &b, 4);
++            if (std::isfinite(fa) && std::isfinite(fb) && std::fabs(fa) < 1e7f && std::fabs(fb) < 1e7f)
++                frate[r][i] += (float)(std::fabs((double)fb - fa) / dt);
++            else frate[r][i] = INFINITY;
++        }
++    }
++    if (looks < count) return;
++    ++looks;
++    FILE* f = std::fopen(path, "wb");
++    if (!f) return;
++    unsigned long kept = 0;
++    for (int r = 0; r < 2; ++r)
++        for (size_t i = 0; i < prev[r].size(); ++i) {
++            if (changes[r][i] * 2 < count) continue;
++            uint32_t addr = regions[r].base + (uint32_t)i * 4, c = changes[r][i];
++            float v[2] = {irate[r][i] / count, std::isfinite(frate[r][i]) ? frate[r][i] / count : -1.f};
++            std::fwrite(&addr, 4, 1, f); std::fwrite(&c, 4, 1, f); std::fwrite(v, 4, 2, f);
++            ++kept;
++        }
++    std::fclose(f);
++    rt_log("rates: %lu words written to %s", kept, path);
++}
++#if defined(__linux__) && defined(__x86_64__)
++#include <execinfo.h>
++#include <link.h>
++#include <signal.h>
++#include <sys/mman.h>
++#include <ucontext.h>
++
++namespace {
++enum { FRAMES = 10, SLOTS = 4096 };
++struct Writer { void* at[FRAMES]; int n; unsigned long count; uint32_t addr; };
++Writer writers[SLOTS];
++int writer_count;
++uint32_t w_from, w_to;                       // the watched bytes
++uint8_t* w_page; size_t w_span;              // their pages
++uintptr_t base;                              // where the program is loaded
++struct sigaction old_segv;
++volatile sig_atomic_t open_now;
++
++void on_trap(int, siginfo_t*, void* ctx) {
++    ucontext_t* u = (ucontext_t*)ctx;
++    u->uc_mcontext.gregs[REG_EFL] &= ~0x100LL;
++    if (open_now && w_page) { mprotect(w_page, w_span, PROT_READ); open_now = 0; }
++}
++void on_segv(int sig, siginfo_t* si, void* ctx) {
++    uint8_t* p = (uint8_t*)si->si_addr;
++    if (!w_page || p < w_page || p >= w_page + w_span) {
++        sigaction(SIGSEGV, &old_segv, nullptr);          // not ours: let it crash as before
++        return;
++    }
++    ucontext_t* u = (ucontext_t*)ctx;
++    uint32_t a = (uint32_t)(p - g_mem);
++    if (a + 4 > w_from && a < w_to) {
++        void* at[FRAMES + 4];
++        int n = backtrace(at, FRAMES + 4);
++        // the frames from the faulting instruction on: skip this handler and the signal return
++        void* pc = (void*)u->uc_mcontext.gregs[REG_RIP];
++        int first = 0;
++        for (int i = 0; i < n; ++i) if (at[i] == pc) { first = i; break; }
++        Writer w{};
++        for (int i = first; i < n && w.n < FRAMES; ++i) w.at[w.n++] = at[i];
++        if (!w.n) w.at[w.n++] = pc;
++        int k = 0;
++        for (; k < writer_count; ++k)
++            if (writers[k].n == w.n && !std::memcmp(writers[k].at, w.at, sizeof(void*) * w.n)) break;
++        if (k == writer_count && writer_count < SLOTS) { writers[writer_count++] = w; writers[k].addr = a; }
++        if (k < writer_count) ++writers[k].count;
++    }
++    mprotect(w_page, w_span, PROT_READ | PROT_WRITE);
++    open_now = 1;
++    u->uc_mcontext.gregs[REG_EFL] |= 0x100;              // one instruction, then on_trap
++    (void)sig;
++}
++int find_base(dl_phdr_info* info, size_t, void*) {
++    if (!base) base = info->dlpi_addr;                   // the first is the program itself
++    return 0;
++}
++}  // namespace
++
++void rt_watch(uint32_t addr, uint32_t size) {
++    if (w_page) mprotect(w_page, w_span, PROT_READ | PROT_WRITE);
++    w_page = nullptr;
++    if (!size) return;
++    static bool once;
++    if (!once) {
++        once = true;
++        dl_iterate_phdr(find_base, nullptr);
++        void* warm[2]; backtrace(warm, 2);               // loads the unwinder outside the handler
++        struct sigaction s{};
++        s.sa_flags = SA_SIGINFO | SA_NODEFER;
++        s.sa_sigaction = on_segv;
++        sigaction(SIGSEGV, &s, &old_segv);
++        s.sa_sigaction = on_trap;
++        sigaction(SIGTRAP, &s, nullptr);
++    }
++    w_from = addr; w_to = addr + size;
++    uintptr_t lo = (uintptr_t)(g_mem + addr) & ~4095ull, hi = ((uintptr_t)(g_mem + addr + size) + 4095) & ~4095ull;
++    w_span = hi - lo;
++    w_page = (uint8_t*)lo;
++    mprotect(w_page, w_span, PROT_READ);
++}
++// The writers so far, most frequent first, as offsets into the program (resolve with nm or
++// addr2line), to PATH; and forgets them.
++void rt_watch_report(const char* path) {
++    FILE* f = std::fopen(path, "a");
++    if (!f) return;
++    std::fprintf(f, "watch %08X..%08X\n", w_from, w_to);
++    for (int i = 0; i < writer_count; ++i) {
++        std::fprintf(f, "%lu %08X", writers[i].count, writers[i].addr);
++        for (int k = 0; k < writers[i].n; ++k) std::fprintf(f, " %lx", (unsigned long)((uintptr_t)writers[i].at[k] - base));
++        std::fprintf(f, "\n");
++    }
++    std::fclose(f);
++    writer_count = 0;
++}
++#else
++void rt_watch(uint32_t, uint32_t) {}
++void rt_watch_report(const char*) {}
++#endif
 diff --git i/runtime/wiiboot.cpp w/runtime/wiiboot.cpp
 index 1596705..58c7649 100644
 --- i/runtime/wiiboot.cpp

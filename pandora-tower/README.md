@@ -82,3 +82,23 @@ published with them.
 |---|---|---|
 | Pandora's Tower (NA, rev 0) | SX3EXJ | bdbd1e9153220a3a0b092f8319127f59093d3c16 |
 | Xenoblade Chronicles (US, rev 0) | SX4E01 | 214b15173fa3bad23a067476d58d3933ad7037b7, equal to xbret/xenoblade's `us` |
+
+## Frame rate apart from game speed (work in progress)
+
+The aim is the "Unlock Frame Cap" setting: more real game steps a second at the same game speed.
+Nothing here changes the game unless one of these is set.
+
+- `WIIKIT_HZ=N` steps the game N times a second instead of 60 (wiikit, hw.cpp).
+- `PANDORA_SPEED=X` sets the speed of the engine's own clock, the one it uses for slow motion.
+  `WIIKIT_HZ=120 PANDORA_SPEED=0.5` moves the hero at his normal speed (4.8 to 5.0 units a second
+  measured both ways, 7.7 without the clock). Step counters and whatever else ignores this clock
+  still run double.
+- `PANDORA_WHERE=1` logs the hero's place twice a second; `tools/speed.py LOG` gives his speed.
+- `PANDORA_WATCH=OFFSET,SIZE,FILE[,body]` lists the code that writes part of the hero's object (or of
+  the scene node his place is kept in), with `rt_watch` (wiikit, watch.cpp); `tools/chains.py
+  PROGRAM FILE` names the functions.
+- `PANDORA_RATES=FILE` measures how fast every word of memory changes (`rt_rates`). Two runs at 60
+  and one at 120 go to `tools/rates.py A A2 B`, which lists what changes twice as fast at 120.
+
+What was found: every character moves in `f_803E8900`, by its speed times 1/60 times the clock's
+speed. The clock is the object at `*(r13-0x5DA0)`: its own speed at +4, the seconds a step at +0x14.
