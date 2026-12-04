@@ -82,10 +82,19 @@ save. `RECORD=0 scripts/run-linux.sh` plays without recording.
     docs/      notes; docs/logs/ one row per test run
     upstream/  (not in git) pc-thelaststory with wiikit inside, and the build
 
-## Android (first build, not yet run on a device)
+## Android
 
-    scripts/build-android.sh        # after scripts/build-linux.sh; gives build/android/the-last-story.apk
+    scripts/build-android.sh                  # The Last Story, after scripts/build-linux.sh
+    scripts/build-android.sh pandora-tower    # Pandora's Tower, after pandora-tower/build.sh
 
-Uses OpenGL ES. The app finds the .wbfs on the device or its SD card by the disc's own ID and reads it directly.
+Each gives `build/android/<game>.apk`. Uses OpenGL ES and the device's own graphics driver.
+The app finds the .wbfs on the device or its SD card by the disc's own ID and reads it directly.
 The APK contains code made from the disc, so it is for your own devices and is never uploaded.
-Saves and the log (`game.log`) are in `Android/data/io.github.regirex.typhoon/files/` on the device.
+One app for both games: `android/app/` is shared (the disc search, the settings screen, the game's start),
+and `android/games/<game>/Game.java` holds each game's name, disc ID and settings. Each game installs as
+its own app, so both can be on a device at once:
+
+| Game | App id | Saves and `game.log` on the device |
+|---|---|---|
+| The Last Story | io.github.regirex.typhoon | `Android/data/io.github.regirex.typhoon/files/` |
+| Pandora's Tower | io.github.regirex.typhoon.pandora | `Android/data/io.github.regirex.typhoon.pandora/files/` |

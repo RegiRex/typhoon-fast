@@ -1,7 +1,19 @@
-# Pandora's Tower on Linux
+# Pandora's Tower on Linux and Android
 
 Built with wiikit, the same tool as The Last Story, straight from the .wbfs
 (no ISO conversion). `pandora-tower/build.sh "<disc>.wbfs"`, then `pandora-tower/run.sh`.
+
+**Android** (OpenGL ES, the device's own driver): after the Linux build,
+`scripts/build-android.sh pandora-tower` gives `build/android/pandora-tower.apk`. Its settings screen
+has the Linux menu's settings that fit a handheld: internal resolution, Unlock Frame Cap (60, 90, 120),
+frame generation, preparing all shaders, sharper slanted textures, and The Last Story's face-button
+exchange and drawing choice. `wiikit-pandora-android.patch` brings the Android changes The Last Story's
+runtime had after this game's wiikit was made (draw pieces batched and uniforms streamed on OpenGL ES, a
+larger sound buffer, the face buttons); it changes nothing on Linux. Not on Android: the background
+shader linking (it runs helper programs, which Android does not allow; shaders link on the game's
+thread, as in The Last Story) and the graphics card and screen pixels settings.
+`WIIKIT_GLES=1 pandora-tower/run.sh` draws through the same OpenGL ES layer on the PC, a quick check
+before a device.
 
 Runs at 60 fps (the Wii drew 30; the game always updated 60 times a second, so
 its speed is the same). Measured 2026-12-03 at 1080p with the hero running

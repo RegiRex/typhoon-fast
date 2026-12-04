@@ -65,7 +65,7 @@ public class StartActivity extends Activity {
     /** One row a setting: a button that steps through its choices. Works by touch and with the pad. */
     private void settings(String image) {
         final java.util.Map<String, String> values = Options.load(this);
-        show("The Last Story", "Play", () -> {
+        show(Game.NAME, "Play", () -> {
             Options.save(this, values);
             startActivity(new Intent(this, GameActivity.class).putExtra("image", image));
             finish();
@@ -117,7 +117,7 @@ public class StartActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 if (image == null) {
                     show(error != null ? "Could not prepare the game: " + error
-                         : "No disc image of The Last Story (North America) found.\nPut the .wbfs file on this device or its SD card.",
+                         : "No disc image of " + Game.NAME + " (North America) found.\nPut the .wbfs file on this device or its SD card.",
                          "Look again", this::search);
                     return;
                 }
@@ -134,7 +134,7 @@ public class StartActivity extends Activity {
             byte[] id = new byte[6];
             r.seek(0x200);
             r.readFully(id);
-            return new String(id, "US-ASCII").equals("SLSEXJ");
+            return new String(id, "US-ASCII").equals(Game.DISC_ID);
         } catch (IOException e) { return false; }
     }
 
