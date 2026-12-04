@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a game's Android app (arm64, OpenGL ES) after its Linux build has prepared the game.
+# Build a game's Android app (arm64; Vulkan, or OpenGL ES in its settings) after its Linux build has prepared the game.
 #
 #   scripts/build-android.sh                    # The Last Story: after scripts/build-linux.sh
 #   scripts/build-android.sh pandora-tower      # Pandora's Tower: after pandora-tower/build.sh
@@ -9,6 +9,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; T="$(dirname "$ROOT")/android-tools"
 GAME="${1:-the-last-story}"
+VULKAN=()                                     # The Last Story: OpenGL ES only for now
 case "$GAME" in
 the-last-story)
     P="$ROOT/upstream/pc-thelaststory"; BUILD="$P/build"
@@ -22,7 +23,13 @@ pandora-tower)
     [ -f "$BUILD/extract/image.txt" ] && [ -d "$WORK/wiikit" ] || { echo "Run pandora-tower/build.sh first."; exit 1; }
     # The Android changes The Last Story's runtime has had since Pandora's Tower's was made (also in pandora-tower/build.sh)
     git -C "$WORK/wiikit" apply --reverse --check "$ROOT/pandora-tower/wiikit-pandora-android.patch" 2>/dev/null ||
-        git -C "$WORK/wiikit" apply "$ROOT/pandora-tower/wiikit-pandora-android.patch" ;;
+        git -C "$WORK/wiikit" apply "$ROOT/pandora-tower/wiikit-pandora-android.patch"
+    # Vulkan (also in pandora-tower/build.sh)
+    git -C "$WORK/wiikit" apply --reverse --check "$ROOT/pandora-tower/wiikit-pandora-vulkan.patch" 2>/dev/null ||
+        git -C "$WORK/wiikit" apply "$ROOT/pandora-tower/wiikit-pandora-vulkan.patch"
+    ln -sfn "$ROOT/vulkan/vkgl.cpp" "$WORK/wiikit/runtime/"
+    . "$ROOT/vulkan/fetch.sh"
+    VULKAN=("-DWIIKIT_GLSLANG=$WIIKIT_GLSLANG" "-DWIIKIT_VULKAN_HEADERS=$WIIKIT_VULKAN_HEADERS") ;;
 *) echo "Which game? the-last-story or pandora-tower"; exit 2 ;;
 esac
 B="$BUILD/android"; OUT="$ROOT/build/android/$GAME"
@@ -35,7 +42,7 @@ cmake -S "$BUILD/recomp" -B "$B" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cma
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release \
     "-DCMAKE_CXX_FLAGS=-fsigned-char -ffp-contract=off -g0 -I$ROOT/.cache/gl-include" -DCMAKE_CXX_FLAGS_RELEASE=$OPT \
     "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384" \
-    -DSDL3_DIR="$ROOT/android/cmake" -DSDL3_ANDROID="$SDL" -DWIIKIT_EXTRA="$EXTRA" > /dev/null
+    -DSDL3_DIR="$ROOT/android/cmake" -DSDL3_ANDROID="$SDL" -DWIIKIT_EXTRA="$EXTRA" "${VULKAN[@]}" > /dev/null
 ninja -C "$B" wiiboot
 
 rm -rf "${OUT:?}"; mkdir -p "$OUT"/{classes,dex,stage/lib/arm64-v8a,stage/assets/game/disc}
