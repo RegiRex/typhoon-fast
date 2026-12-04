@@ -1,0 +1,2 @@
+# Functions of Pandora's Tower that pandora.cpp replaces (ppc_hook); names from names.tsv.
+PandoraFrameTime       # sets the length of a frame the scripts count their waits in: 16 ms, always

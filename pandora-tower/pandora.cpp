@@ -74,6 +74,29 @@ void where() {
     if (watched != target) { watched = target; rt_watch(target, size); report = t + 10; }
     if (t > report) { report = t + 10; rt_watch_report(file); }
 }
+// The length of a step now over the 1/60 s the game takes it to be: 1 unless the frame cap is raised.
+float step_share = 1;
+// The game has a second clock, for its scripts: once a frame PandoraFrameTime (8000C9CC) notes the
+// length of a frame as 16 ms (r13-0x6B00), 16666 millionths (-0x6B04), 16.67 ms (-0x6AF4) and 1/60 s
+// (-0x6AF0), always. A script's wait takes the 16 off its count every step, so scenes ran ahead of
+// their speech with the cap raised. Here they become the step's real length; what is lost in
+// whole milliseconds is carried to the next step.
+PPCFunc frame_time_orig;
+void frame_time(PPCContext& c) {
+    frame_time_orig(c);
+    if (step_share == 1) return;
+    const uint32_t r13 = 0x807F79C0u;
+    static double carry = 0;
+    carry += 16.0 * step_share;
+    uint32_t ms = (uint32_t)carry;
+    carry -= ms;
+    st32(r13 - 0x6B00, ms);
+    st32(r13 - 0x6B04, (uint32_t)(16666.0 * step_share));
+    float f[2] = {16.666666f * step_share, step_share / 60};
+    uint32_t w[2]; std::memcpy(w, f, 8);
+    st32(r13 - 0x6AF4, w[0]);
+    st32(r13 - 0x6AF0, w[1]);
+}
 // Unlock Frame Cap. The engine has its own clock (pointer at r13-0x5DA0), the one it slows for slow
 // motion: +4 is its speed, 1 as shipped, which the game multiplies into each step's length (1/60 s);
 // bit 0 of +0x20 asks it to work the rest out again. With --fps N the game steps N times a second
@@ -95,7 +118,8 @@ void game_speed() {
     static float games = 1;
     uint32_t w = ld32(clock + 4);
     if (w != ours) std::memcpy(&games, &w, 4);
-    float want = games * (e ? (float)std::atof(e) : (float)rt_step_scale(60));
+    step_share = e ? (float)std::atof(e) : (float)rt_step_scale(60);
+    float want = games * step_share;
     std::memcpy(&w, &want, 4);
     if (w == ours && ld32(clock + 4) == w) return;
     ours = w;
@@ -110,14 +134,32 @@ void peek() {
     double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (t < next) return;
     next = t + 2;
-    uint32_t m = ld32(0x807F79C0u + (uint32_t)std::strtol(e, nullptr, 0));
-    if (!m) return;
+    char* rest = nullptr;                              // R13 OFFSET[,OFFSET]: one more pointer to follow
+    uint32_t m = ld32(0x807F79C0u + (uint32_t)std::strtol(e, &rest, 0));
+    if (m && *rest == ',') m = ld32(m + (uint32_t)std::strtol(rest + 1, nullptr, 0));
+    if (m < 0x80000000u || m >= 0x98000000u) return;
     char line[0x200 * 2 + 1];
     for (int i = 0; i < 0x200; ++i) std::snprintf(line + i * 2, 3, "%02X", ld8(m + i));
     rt_log("peek: %.0f %08X %s", t, m, line);
 }
+// PANDORA_SCRIPT=1 logs each change in the running script (the scripts' manager's +0x68): which
+// one, and four words of its state. With the time, for comparing a scene at two step rates.
+void script_log() {
+    static const char* e = std::getenv("PANDORA_SCRIPT");
+    if (!e) return;
+    static const auto t0 = std::chrono::steady_clock::now();
+    static uint32_t was[5];
+    uint32_t mgr = ld32(0x807F79C0u - 0x684C), p = mgr ? ld32(mgr + 0x68) : 0;
+    uint32_t now[5] = {p, 0, 0, 0, 0};
+    if (p >= 0x80000000u && p < 0x98000000u) { now[1] = ld32(p + 0xEC); now[2] = ld32(p + 0xF0); now[3] = ld32(p + 0x1C4); now[4] = ld32(p + 0x1CC); }
+    if (!std::memcmp(was, now, sizeof now)) return;
+    std::memcpy(was, now, sizeof now);
+    rt_log("script: %.2f %08X %d %d %d %d", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+           now[0], (int)now[1], (int)now[2], (int)now[3], (int)now[4]);
+}
 void controls(int chan, ClassicState& s) {
     if (chan) return;
+    script_log();
     peek();
     tour();
     where();
@@ -233,6 +275,7 @@ void tour() {
 void install() {
     // The game refuses to start with a bare Wii Remote. Report a Classic
     // Controller, which a gamepad or the keyboard plays (build/keys.txt).
+    frame_time_orig = ppc_hook("PandoraFrameTime", frame_time);
     wpad_set_classic(true);
     wpad_set_classic_filter(controls);
     // Disc reads take a real drive's time (MB/s): with instant reads the game

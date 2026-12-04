@@ -104,6 +104,13 @@ Nothing here changes the game unless one of these is given.
   graphics card, each picture the NVIDIA card draws is passed across. At 3840 x 2160 that held a
   run asked for 120 to 37-58 frames a second (10-17 ms presenting each); at the desktop's 1920 x 1080
   the same run held 117. Softer, as the desktop enlarges it.
+- The game has a second clock, for its scripts: `PandoraFrameTime` (8000C9CC, hooked through
+  `hooks.txt`) notes a frame's length as 16 ms every frame, and a script's wait counts that down. With
+  the cap raised it now notes the step's real length: a 2.40 s wait in the opening scene takes 2.40 s
+  at 60 and at 89 steps a second (1.80 s before). Scenes are not right yet, so they still hold 60: the
+  next wait in that scene is for a window's animation (the loading window closing), which advances a
+  frame a step: 1.05 s at 60, 0.78 s at 89. `PANDORA_SCRIPT=1` logs the running script's states
+  with the time, to compare.
 - `WIIKIT_HZ=N` is the same step rate as a variable; `PANDORA_SPEED=X` sets the clock by hand.
 - `PANDORA_WHERE=1` logs the hero's place twice a second; `tools/speed.py LOG` gives his speed.
 - `PANDORA_WATCH=OFFSET,SIZE,FILE[,body]` lists the code that writes part of the hero's object (or of

@@ -5,6 +5,7 @@ addr	name	source
 80004390	__flush_cache	xeno.dol
 800043C4	memcpy	main.dol
 80004660	__fill_mem	main.dol
+8000C9CC	PandoraFrameTime	main.dol
 800C1014	func_8016C2C8	xeno.dol
 800C3054	func_8004C5EC	xeno.dol
 800F14D0	sinit_8046456C	xeno.dol
