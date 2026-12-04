@@ -100,6 +100,10 @@ Nothing here changes the game unless one of these is given.
   them. `MENU=0 run.sh` skips it. Options given to `run.sh` win over the menu's.
 - The window now asks for every pixel of a screen the desktop scales (a 4K panel at 2x was drawn at
   1080 lines and blown up), and the automatic resolution goes up to 5x for it.
+- The menu's "Screen pixels" (`--pixels desktop`): on a laptop whose screen hangs off the built-in
+  graphics card, each picture the NVIDIA card draws is passed across. At 3840 x 2160 that held a
+  run asked for 120 to 37-58 frames a second (10-17 ms presenting each); at the desktop's 1920 x 1080
+  the same run held 117. Softer, as the desktop enlarges it.
 - `WIIKIT_HZ=N` is the same step rate as a variable; `PANDORA_SPEED=X` sets the clock by hand.
 - `PANDORA_WHERE=1` logs the hero's place twice a second; `tools/speed.py LOG` gives his speed.
 - `PANDORA_WATCH=OFFSET,SIZE,FILE[,body]` lists the code that writes part of the hero's object (or of

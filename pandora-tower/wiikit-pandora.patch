@@ -1,7 +1,7 @@
-diff --git c/runtime/boot.cpp i/runtime/boot.cpp
+diff --git i/runtime/boot.cpp w/runtime/boot.cpp
 index 3941f3b..8dacdec 100644
---- c/runtime/boot.cpp
-+++ i/runtime/boot.cpp
+--- i/runtime/boot.cpp
++++ w/runtime/boot.cpp
 @@ -92,20 +92,23 @@ uint32_t boot_disc(const char* extract_dir, bool eurgb60) {
      st32(0x8000310C, 0);                           // MEM1 arena begin
      st32(0x80003110, fst_addr);                    // MEM1 arena end
@@ -34,10 +34,10 @@ index 3941f3b..8dacdec 100644
      st32(0x80003150, 0xDEADBEEF);
      st32(0x80003154, 0xDEADBEEF);
      st32(0x80003158, 0x0000FF16);                  // DDR vendor
-diff --git c/runtime/core.cpp i/runtime/core.cpp
+diff --git i/runtime/core.cpp w/runtime/core.cpp
 index d0baebf..8adabdf 100644
---- c/runtime/core.cpp
-+++ i/runtime/core.cpp
+--- i/runtime/core.cpp
++++ w/runtime/core.cpp
 @@ -21,13 +21,45 @@ extern const PPCSymbol g_ppc_symbols[];
  uint8_t* g_mem = nullptr;
  thread_local PPCContext* t_ppc = nullptr;
@@ -97,10 +97,10 @@ index d0baebf..8adabdf 100644
          uint32_t lr = ld32(next + 4);
          std::fprintf(out, "  %08X  %s\n", lr, rt_name(lr).c_str());
          sp = next;
-diff --git c/runtime/gx.cpp i/runtime/gx.cpp
+diff --git i/runtime/gx.cpp w/runtime/gx.cpp
 index f3b4379..4e9b02b 100644
---- c/runtime/gx.cpp
-+++ i/runtime/gx.cpp
+--- i/runtime/gx.cpp
++++ w/runtime/gx.cpp
 @@ -28,6 +28,7 @@
  #include "video.h"
  #include <algorithm>
@@ -397,10 +397,10 @@ index f3b4379..4e9b02b 100644
          uint32_t a = pi_wptr & PI_ADDR;
          *host(virt(a)) = b[i];
          ++a;
-diff --git c/runtime/gxshader.cpp i/runtime/gxshader.cpp
+diff --git i/runtime/gxshader.cpp w/runtime/gxshader.cpp
 index e2519e6..207b938 100644
---- c/runtime/gxshader.cpp
-+++ i/runtime/gxshader.cpp
+--- i/runtime/gxshader.cpp
++++ w/runtime/gxshader.cpp
 @@ -16,6 +16,7 @@
  #include <cstdarg>
  #include <cstdlib>
@@ -707,10 +707,10 @@ index e2519e6..207b938 100644
      // WIIKIT_SHADERSALT=word: a comment in every program, new code to the
      // driver and to the shader cache (debugging: a first run's links, where
      // the driver's own cache has seen them all)
-diff --git c/runtime/hw.cpp i/runtime/hw.cpp
+diff --git i/runtime/hw.cpp w/runtime/hw.cpp
 index fbd8e9f..bf0bc2c 100644
---- c/runtime/hw.cpp
-+++ i/runtime/hw.cpp
+--- i/runtime/hw.cpp
++++ w/runtime/hw.cpp
 @@ -24,6 +24,7 @@
  // WIIKIT_DSPDBG=1 in the environment traces the DSP's mails and control.
  #include "disc.h"
@@ -798,10 +798,10 @@ index fbd8e9f..bf0bc2c 100644
  }
  
  uint8_t aram_read(uint32_t addr) {
-diff --git c/runtime/ios.cpp i/runtime/ios.cpp
+diff --git i/runtime/ios.cpp w/runtime/ios.cpp
 index d01a105..b1c3418 100644
---- c/runtime/ios.cpp
-+++ i/runtime/ios.cpp
+--- i/runtime/ios.cpp
++++ w/runtime/ios.cpp
 @@ -54,7 +54,16 @@ struct Ctrl {
  uint32_t ppc_msg = 0, arm_msg = 0, irq_flags = 0, irq_mask = IRQ_IPC;
  using Clock = std::chrono::steady_clock;
@@ -871,10 +871,10 @@ index d01a105..b1c3418 100644
  }
  
  void ios_irq_flag_clear(uint32_t v) {
-diff --git c/runtime/mem.cpp i/runtime/mem.cpp
+diff --git i/runtime/mem.cpp w/runtime/mem.cpp
 index c164101..f1e5478 100644
---- c/runtime/mem.cpp
-+++ i/runtime/mem.cpp
+--- i/runtime/mem.cpp
++++ w/runtime/mem.cpp
 @@ -14,7 +14,7 @@
  struct Region { uint32_t base, size; };
  static const Region kRegions[] = {
@@ -884,10 +884,10 @@ index c164101..f1e5478 100644
      {0xE0000000u, 0x00004000u},   // the locked half of the L1 data cache, 16 KiB
  };
  
-diff --git c/runtime/ppc.h i/runtime/ppc.h
+diff --git i/runtime/ppc.h w/runtime/ppc.h
 index 99351d5..fce3565 100644
---- c/runtime/ppc.h
-+++ i/runtime/ppc.h
+--- i/runtime/ppc.h
++++ w/runtime/ppc.h
 @@ -277,14 +277,25 @@ static inline void ps_quant(uint32_t type, int scale, uint32_t ea, double v, int
      }
  }
@@ -916,10 +916,10 @@ index 99351d5..fce3565 100644
 +    if (!w) st32(ea + 4, as_u32((float)c.ps1[s]));
 +}
  static inline void ps_set(PPCContext& c, int d, double a, double b) { c.f[d] = rs(a); c.ps1[d] = rs(b); }
-diff --git c/runtime/rt.h i/runtime/rt.h
+diff --git i/runtime/rt.h w/runtime/rt.h
 index daf73d5..5a7cee4 100644
---- c/runtime/rt.h
-+++ i/runtime/rt.h
+--- i/runtime/rt.h
++++ w/runtime/rt.h
 @@ -103,6 +103,20 @@ void wpad_set_classic(bool on);
  // A game that plays with the Remote and the Nunchuk: one on channel 0.
  void wpad_set_nunchuk(bool on);
@@ -941,10 +941,10 @@ index daf73d5..5a7cee4 100644
  void wpad_filter_classic(int chan, ClassicState& s);  // the port's filter, if it has one
  
  // ---- audio (ax.cpp, audio.cpp) --------------------------------------------------------
-diff --git c/runtime/runtime.cmake i/runtime/runtime.cmake
+diff --git i/runtime/runtime.cmake w/runtime/runtime.cmake
 index 79e29a4..9974492 100644
---- c/runtime/runtime.cmake
-+++ i/runtime/runtime.cmake
+--- i/runtime/runtime.cmake
++++ w/runtime/runtime.cmake
 @@ -10,8 +10,8 @@ set(_rt ${CMAKE_CURRENT_LIST_DIR})
  add_library(wiikit_core OBJECT ${_rt}/core.cpp ${_rt}/mem.cpp ${_rt}/rso.cpp)
  add_library(wiikit_stub OBJECT ${_rt}/services_stub.cpp)
@@ -956,10 +956,10 @@ index 79e29a4..9974492 100644
  find_package(SDL3 REQUIRED CONFIG)
  target_link_libraries(wiikit_hw PUBLIC SDL3::SDL3)
  foreach(t wiikit_core wiikit_stub wiikit_hw)
-diff --git c/runtime/video.cpp i/runtime/video.cpp
-index 7b3185a..3812577 100644
---- c/runtime/video.cpp
-+++ i/runtime/video.cpp
+diff --git i/runtime/video.cpp w/runtime/video.cpp
+index 7b3185a..c602bfe 100644
+--- i/runtime/video.cpp
++++ w/runtime/video.cpp
 @@ -29,9 +29,17 @@
  #include <filesystem>
  #include <mutex>
@@ -2100,18 +2100,20 @@ index 7b3185a..3812577 100644
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1716,7 +2524,9 @@ void video_run(const char* title) {
+@@ -1716,7 +2524,12 @@ void video_run(const char* title) {
      // fullscreen is SDL's borderless one at the desktop's mode: the other
      // windows stay, and the picture keeps its shape with bars at the sides
      int w0 = opt.window_w ? opt.window_w : (opt.widescreen ? 1280 : 960), h0 = opt.window_h ? opt.window_h : 720;
--    SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
 +    // Every pixel of a screen the desktop scales (a 4K panel at 2x): without this the window is
 +    // drawn at half the lines and the desktop blows it up, which blurs it.
-+    SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
++    // Passing 4K pictures from one graphics card to the other (a laptop's own screen) can take
++    // longer than a frame above 60 a second: --pixels desktop, or the menu's "Screen pixels".
+     SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
++    if (opt.every_pixel) wflags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
      if (opt.fullscreen) wflags |= SDL_WINDOW_FULLSCREEN;
      win = SDL_CreateWindow(title, w0, h0, wflags);
      if (!win) rt_die("video: SDL_CreateWindow: %s", SDL_GetError());
-@@ -1734,16 +2544,26 @@ void video_run(const char* title) {
+@@ -1734,16 +2547,26 @@ void video_run(const char* title) {
      load_keys(opt.keys.empty() ? std::string("keys.txt") : opt.keys);
      if (opt.scale <= 0) {
          // enough EFB lines for the screen's height at the window's first
@@ -2140,7 +2142,7 @@ index 7b3185a..3812577 100644
  
      auto t0 = Clock::now(), t_title = t0;
      uint64_t frames_then = 0;
-@@ -1791,6 +2611,12 @@ void video_run(const char* title) {
+@@ -1791,6 +2614,12 @@ void video_run(const char* title) {
              std::_Exit(0);
          }
          update_pad();
@@ -2153,7 +2155,7 @@ index 7b3185a..3812577 100644
          {
              bool rel = want_relative && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS);
              if (rel != SDL_GetWindowRelativeMouseMode(win)) SDL_SetWindowRelativeMouseMode(win, rel);
-@@ -1812,7 +2638,19 @@ void video_run(const char* title) {
+@@ -1812,7 +2641,19 @@ void video_run(const char* title) {
                  double vtx = ms(g_vperf.vtx), tex = ms(g_vperf.tex), wait = ms(g_vperf.wait), draw = ms(g_vperf.draw),
                         pres = ms(g_vperf.present);
                  rt_log("perf: %.1f fps; frame %.1f ms; game thread: vertices %.1f, textures %.1f, waiting for the renderer %.1f; "
@@ -2174,7 +2176,7 @@ index 7b3185a..3812577 100644
              }
              frames_then = cnt.frames;
              t_title = now;
-@@ -1830,19 +2668,37 @@ void video_run(const char* title) {
+@@ -1830,19 +2671,37 @@ void video_run(const char* title) {
              if (c.readback) { if (c.copy) copy_readback(c.copy); else efb_readback(); busy = true; continue; }
              auto te = Clock::now();
              exec(c.data);
@@ -2216,10 +2218,10 @@ index 7b3185a..3812577 100644
              seen = r;
              auto tp = Clock::now();
              present();
-diff --git c/runtime/video.h i/runtime/video.h
-index 3853216..181e0a6 100644
---- c/runtime/video.h
-+++ i/runtime/video.h
+diff --git i/runtime/video.h w/runtime/video.h
+index 3853216..3e4b680 100644
+--- i/runtime/video.h
++++ w/runtime/video.h
 @@ -42,6 +42,8 @@ enum : uint8_t { VTX_COL0 = 1, VTX_COL1 = 2, VTX_NRM = 4, VTX_NBT = 8 };
  struct GxShaderReg { char space; uint16_t addr; uint32_t value; };
  constexpr int GX_SHADER_REGS_MAX = 128;
@@ -2237,25 +2239,26 @@ index 3853216..181e0a6 100644
      int frames_ahead = 2;                    // frames the game may record before the renderer draws them
      const char* dump_dir = nullptr;          // PNGs of presented frames
      int dump_every = 60;                     // one PNG every N retraces
-@@ -78,6 +81,8 @@ struct VideoOptions {
+@@ -78,6 +81,9 @@ struct VideoOptions {
      // the background as the game starts, before it first draws with them.
      std::string shader_list;                 // the list this machine's runs add to; empty = none
      std::vector<std::string> shader_lists;   // lists only read (--shader-list): a port's own
 +    bool prepare_shaders = false;               // make every listed program before the game starts
++    bool every_pixel = true;                    // of a screen the desktop scales; false: the desktop's size, enlarged by it
 +    bool smooth = false;                        // draw a frame in between every two of the game's
      int input = -1;                          // channel 1's sources, INPUT_MODE_* (windows.h has INPUT_*); -1: the key file's
  };
  enum { INPUT_MODE_AUTO, INPUT_MODE_PAD, INPUT_MODE_KEYBOARD };
-@@ -125,3 +130,4 @@ void write_png(const std::string& path, int w, int h, const uint8_t* rgba);   //
+@@ -125,3 +131,4 @@ void write_png(const std::string& path, int w, int h, const uint8_t* rgba);   //
  // Runs the window and the renderer on the calling thread (the process's main
  // thread) until the window is closed; the game runs on its own threads.
  void video_run(const char* title);
 +int video_link_worker(const char* cache);      // main() of a process that links programs for another
-diff --git c/runtime/watch.cpp i/runtime/watch.cpp
+diff --git i/runtime/watch.cpp w/runtime/watch.cpp
 new file mode 100644
 index 0000000..6701963
 --- /dev/null
-+++ i/runtime/watch.cpp
++++ w/runtime/watch.cpp
 @@ -0,0 +1,172 @@
 +// wiikit runtime: who writes this memory? A debugging tool for finding the code that moves
 +// something a fixed amount every step (rt.h: rt_watch). The page is made read-only; a write
@@ -2429,10 +2432,10 @@ index 0000000..6701963
 +void rt_watch(uint32_t, uint32_t) {}
 +void rt_watch_report(const char*) {}
 +#endif
-diff --git c/runtime/wiiboot.cpp i/runtime/wiiboot.cpp
-index 1596705..8aefe50 100644
---- c/runtime/wiiboot.cpp
-+++ i/runtime/wiiboot.cpp
+diff --git i/runtime/wiiboot.cpp w/runtime/wiiboot.cpp
+index 1596705..f8dbece 100644
+--- i/runtime/wiiboot.cpp
++++ w/runtime/wiiboot.cpp
 @@ -4,7 +4,11 @@
  //                         [--no-video] [--no-audio] [--scale N] [--frames-ahead N] [--dump DIR]
  //                         [--dump-every N] [--quit-after SECONDS] [--aspect 16:9|4:3]
@@ -2454,7 +2457,7 @@ index 1596705..8aefe50 100644
  #include "rt.h"
  #include "video.h"
  #ifdef __ANDROID__
-@@ -44,7 +49,22 @@
+@@ -44,7 +49,24 @@
  #include <string>
  #include <thread>
  
@@ -2470,6 +2473,8 @@ index 1596705..8aefe50 100644
 +
 +static MenuAdd m_smooth({"smooth", "Frame generation", "Draws a picture in between every two. For computers that cannot raise the frame cap; off while it is raised.",
 +                         {{"off", "Off"}, {"on", "On"}}, "off"});
++static MenuAdd m_pixels({"pixels", "Screen pixels", "On a screen the desktop enlarges (a 4K laptop panel at 2x), every pixel is sharpest. A laptop that draws on one graphics card and shows on the other may not pass that many pixels across more than 60 to 75 times a second: choose the desktop's size to raise the frame cap further.",
++                         {{"full", "Every pixel (sharpest)"}, {"desktop", "The desktop's size (softer, faster above 60)"}}, "full"});
 +static MenuAdd m_prepare({"prepare", "Prepare all shaders", "A longer start, fewer pauses while playing.", {{"off", "Off"}, {"on", "On"}}, "off"});
 +
  int main(int argc, char** argv) {
@@ -2477,7 +2482,7 @@ index 1596705..8aefe50 100644
      if (argc < 2) {
          std::fprintf(stderr, "usage: wiiboot EXTRACT_DIR [--nand DIR] [--fonts DIR] [--symbols symbols.tsv] "
                               "[--mmio-log] [--watch SECONDS]\n"
-@@ -60,8 +80,27 @@ int main(int argc, char** argv) {
+@@ -60,8 +82,28 @@ int main(int argc, char** argv) {
      VideoOptions vo;
      SysconfOptions so;
      std::string root = argv[1], nand = root + "/../nand", fonts = root + "/../fonts";
@@ -2496,6 +2501,7 @@ index 1596705..8aefe50 100644
 +        vo.aniso = std::atoi(menu_value("aniso").c_str());
 +        vo.fullscreen = menu_value("screen") == "full";
 +        vo.prepare_shaders = menu_value("prepare") == "on";
++        vo.every_pixel = menu_value("pixels") != "desktop";
 +        double fps = std::atof(menu_value("fps").c_str());               // a port's own setting; "" is 0
 +        if (fps > 0) rt_set_step_rate(fps);
 +        vo.smooth = menu_value("smooth") == "on" && fps <= 0;
@@ -2506,17 +2512,18 @@ index 1596705..8aefe50 100644
          else if (!std::strcmp(argv[i], "--fonts") && i + 1 < argc) fonts = argv[++i];
          else if (!std::strcmp(argv[i], "--image") && i + 1 < argc) disc_set_image(argv[++i]);
          else if (!std::strcmp(argv[i], "--symbols") && i + 1 < argc) rt_load_symbols(argv[++i]);
-@@ -87,6 +126,9 @@ int main(int argc, char** argv) {
+@@ -87,6 +129,10 @@ int main(int argc, char** argv) {
              ++i;
          } else if (!std::strcmp(argv[i], "--fullscreen")) vo.fullscreen = true;
          else if (!std::strcmp(argv[i], "--keys") && i + 1 < argc) vo.keys = argv[++i];
 +        else if (!std::strcmp(argv[i], "--prepare-shaders")) vo.prepare_shaders = true;
 +        else if (!std::strcmp(argv[i], "--smooth")) vo.smooth = true;
++        else if (!std::strcmp(argv[i], "--pixels") && i + 1 < argc) vo.every_pixel = std::strcmp(argv[++i], "desktop") != 0;
 +        else if (!std::strcmp(argv[i], "--fps") && i + 1 < argc) rt_set_step_rate(std::atof(argv[++i]));
          else if (!std::strcmp(argv[i], "--shader-list") && i + 1 < argc) vo.shader_lists.push_back(argv[++i]);
          else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) {
              std::string m = argv[++i];
-@@ -125,13 +167,9 @@ int main(int argc, char** argv) {
+@@ -125,13 +171,9 @@ int main(int argc, char** argv) {
      rt_game_install();
      if (watch) os_watch(watch);
      if (std::getenv("WIIKIT_PROFILE")) os_profile();
@@ -2532,10 +2539,10 @@ index 1596705..8aefe50 100644
      rt_log("wiiboot: %s, entry %08X", title.c_str(), entry);
      os_start_main(entry);
      if (vo.enabled) video_run(title.c_str());                 // does not return
-diff --git c/runtime/wpad.cpp i/runtime/wpad.cpp
+diff --git i/runtime/wpad.cpp w/runtime/wpad.cpp
 index 7e95621..607d37a 100644
---- c/runtime/wpad.cpp
-+++ i/runtime/wpad.cpp
+--- i/runtime/wpad.cpp
++++ w/runtime/wpad.cpp
 @@ -52,6 +52,7 @@ uint32_t kpad_status_size = 0xF0;                   // the SDK's KPADStatus: 0xF
  bool classic_game = false;
  bool nunchuk_game = false;                          // a Nunchuk on channel 0's Remote
