@@ -708,7 +708,7 @@ index e2519e6..207b938 100644
      // driver and to the shader cache (debugging: a first run's links, where
      // the driver's own cache has seen them all)
 diff --git i/runtime/hw.cpp w/runtime/hw.cpp
-index fbd8e9f..bf0bc2c 100644
+index fbd8e9f..1e077f3 100644
 --- i/runtime/hw.cpp
 +++ w/runtime/hw.cpp
 @@ -24,6 +24,7 @@
@@ -756,7 +756,7 @@ index fbd8e9f..bf0bc2c 100644
          if (gathered >= 32) {
              {
                  std::lock_guard<std::recursive_mutex> lk(g_hw);
-@@ -1012,7 +1026,40 @@ void hw_run_locked(const std::function<void()>& fn) {
+@@ -1012,7 +1026,46 @@ void hw_run_locked(const std::function<void()>& fn) {
  std::chrono::nanoseconds hw_vi_field_period() {
      std::lock_guard<std::recursive_mutex> lk(g_hw);
      ViTiming t = vi_timing();
@@ -780,7 +780,13 @@ index fbd8e9f..bf0bc2c 100644
 +// A game layer holds the rate at the console's own through what it has not taught to keep time,
 +// such as scenes played to recorded speech.
 +void rt_step_hold(bool hold) { g_step_hold = hold; }
-+double rt_step_rate() { return g_step_hold ? 0 : rt_step_rate_asked(); }
++// The renderer lowers the rate to what the screen takes without stalling (video.cpp); 0: no limit.
++static std::atomic<double> g_step_limit{0};
++void rt_step_limit(double hz) { g_step_limit = hz; }
++double rt_step_rate() {
++    double asked = rt_step_rate_asked(), limit = g_step_limit;
++    return g_step_hold ? 0 : limit > 0 && asked > 0 ? std::min(asked, limit) : asked;
++}
 +// For a game layer to call once a game step: how long the game's steps really take now, as a share
 +// of the 1/NOMINAL_HZ s the game takes them to be. 1 with no step rate set. Measured, not assumed,
 +// so a computer that cannot keep the rate asked for still plays at the right speed; it follows a
@@ -917,10 +923,10 @@ index 99351d5..fce3565 100644
 +}
  static inline void ps_set(PPCContext& c, int d, double a, double b) { c.f[d] = rs(a); c.ps1[d] = rs(b); }
 diff --git i/runtime/rt.h w/runtime/rt.h
-index daf73d5..5a7cee4 100644
+index daf73d5..6aad01e 100644
 --- i/runtime/rt.h
 +++ w/runtime/rt.h
-@@ -103,6 +103,20 @@ void wpad_set_classic(bool on);
+@@ -103,6 +103,21 @@ void wpad_set_classic(bool on);
  // A game that plays with the Remote and the Nunchuk: one on channel 0.
  void wpad_set_nunchuk(bool on);
  void wpad_set_classic_filter(WpadClassicFilter f);
@@ -936,6 +942,7 @@ index daf73d5..5a7cee4 100644
 +double rt_step_rate();                             // 0 while held
 +double rt_step_rate_asked();
 +void rt_step_hold(bool hold);
++void rt_step_limit(double hz);                     // the most the screen takes; 0: no limit
 +double rt_step_scale(double nominal_hz, double longest = 1.0);
 +void rt_rates(const char* path, double start, int count);   // watch.cpp: how fast each word changes
  void wpad_filter_classic(int chan, ClassicState& s);  // the port's filter, if it has one
@@ -957,10 +964,10 @@ index 79e29a4..9974492 100644
  target_link_libraries(wiikit_hw PUBLIC SDL3::SDL3)
  foreach(t wiikit_core wiikit_stub wiikit_hw)
 diff --git i/runtime/video.cpp w/runtime/video.cpp
-index 7b3185a..c602bfe 100644
+index 7b3185a..5b1fccb 100644
 --- i/runtime/video.cpp
 +++ w/runtime/video.cpp
-@@ -29,9 +29,17 @@
+@@ -29,9 +29,18 @@
  #include <filesystem>
  #include <mutex>
  #include <string>
@@ -970,6 +977,7 @@ index 7b3185a..c602bfe 100644
  #include <vector>
 +#if defined(__linux__) && !defined(__ANDROID__)
 +#define WIIKIT_LINK_PROCESS 1
++#include <dlfcn.h>
 +#include <spawn.h>
 +#include <sys/socket.h>
 +#include <unistd.h>
@@ -978,7 +986,7 @@ index 7b3185a..c602bfe 100644
  
  #define WIIKIT_GL_DEFINE(T, n) T n = nullptr;
  WIIKIT_GL_FUNCS(WIIKIT_GL_DEFINE)
-@@ -55,6 +63,17 @@ std::vector<std::vector<uint8_t>> spare;           // record buffers to reuse (u
+@@ -55,6 +64,17 @@ std::vector<std::vector<uint8_t>> spare;           // record buffers to reuse (u
  int q_frames = 0;
  SDL_Semaphore* wake = nullptr;
  std::atomic<uint32_t> xfb_addr{0}, retraces{0}, vi_lines{480};
@@ -996,7 +1004,7 @@ index 7b3185a..c602bfe 100644
  // an EFB read-back asked for by the CPU (video_efb_read), done in the queue's order
  std::mutex rb_mx;
  std::condition_variable rb_cv;
-@@ -95,6 +114,10 @@ size_t vbo_off = 0;
+@@ -95,6 +115,10 @@ size_t vbo_off = 0;
  uint8_t* vbo_ptr = nullptr;
  GLsync vbo_fence[4] = {};
  constexpr size_t VBO_QUARTER = VBO_CAP / 4;
@@ -1007,7 +1015,7 @@ index 7b3185a..c602bfe 100644
  PSUniforms ps_last;
  bool ps_valid = false;
  uint32_t sampler_mode[8][2];
-@@ -334,6 +357,50 @@ void efb_clear(int x, int y, int w, int h) {
+@@ -334,6 +358,50 @@ void efb_clear(int x, int y, int w, int h) {
  // before each EFB copy, and every WIIKIT_EFBDUMP_EVERY draws (debugging)
  long efb_dump_frame = std::getenv("WIIKIT_EFBDUMP") ? std::atol(std::getenv("WIIKIT_EFBDUMP")) : -1;
  long efb_dump_every = std::getenv("WIIKIT_EFBDUMP_EVERY") ? std::atol(std::getenv("WIIKIT_EFBDUMP_EVERY")) : 0;
@@ -1058,7 +1066,7 @@ index 7b3185a..c602bfe 100644
  bool efb_dumping() { return (long)cnt.frames == efb_dump_frame; }
  void efb_dump(const char* tag) {
      static int k = 0;
-@@ -355,18 +422,23 @@ void efb_copy(uint32_t v) {
+@@ -355,18 +423,23 @@ void efb_copy(uint32_t v) {
          efb_dump(tag);
      }
      if (v >> 14 & 1) {                                           // to the XFB
@@ -1086,7 +1094,7 @@ index 7b3185a..c602bfe 100644
          ensure_tex(t, tw * S, th * S, 1);
          glNamedFramebufferTexture(copy_fbo, GL_COLOR_ATTACHMENT0, t.name, 0);
          glBindFramebuffer(GL_FRAMEBUFFER, copy_fbo);
-@@ -417,7 +489,134 @@ struct Warm { std::string vs, fs; uint64_t hash; Linking l; bool started = false
+@@ -417,7 +490,134 @@ struct Warm { std::string vs, fs; uint64_t hash; Linking l; bool started = false
  std::unordered_map<std::string, Warm> warming;     // by source: listed, not linked yet
  std::deque<std::string> warm_order;                // sources to start, in the list's order
  std::unordered_set<uint64_t> listed;               // sources (source_hash) already in a list
@@ -1221,7 +1229,7 @@ index 7b3185a..c602bfe 100644
  Clock::time_point warm_t0;
  
  std::string list_line(const GxShaderReg* r, int n) {
-@@ -432,7 +631,7 @@ std::string list_line(const GxShaderReg* r, int n) {
+@@ -432,7 +632,7 @@ std::string list_line(const GxShaderReg* r, int n) {
  }
  
  // the code a list line gives, on registers that are zero but for its own
@@ -1230,7 +1238,7 @@ index 7b3185a..c602bfe 100644
      static uint32_t lbp[0x100], lxf[0x1058];
      std::memset(lbp, 0, sizeof lbp);
      std::memset(lxf, 0, sizeof lxf);
-@@ -456,6 +655,7 @@ bool list_source(const std::string& line, std::string& vs, std::string& fs) {
+@@ -456,6 +656,7 @@ bool list_source(const std::string& line, std::string& vs, std::string& fs) {
      }
      if (!n) return false;
      gx_shader_gen(lbp, lxf, vflags, vs, fs);
@@ -1238,7 +1246,7 @@ index 7b3185a..c602bfe 100644
      return true;
  }
  
-@@ -493,11 +693,16 @@ void warm_read(const std::string& path) {
+@@ -493,11 +694,16 @@ void warm_read(const std::string& path) {
          if (line.empty() || line[0] == '#') continue;
          ++lines;
          Warm w;
@@ -1257,7 +1265,7 @@ index 7b3185a..c602bfe 100644
          warm_order.push_back(source);
          warming.emplace(std::move(source), std::move(w));
          ++queued;
-@@ -511,6 +716,27 @@ void warm_start() {
+@@ -511,6 +717,27 @@ void warm_start() {
      for (const std::string& path : opt.shader_lists) warm_read(path);
      if (!opt.shader_list.empty()) warm_read(opt.shader_list);
      warm_total = (int)warming.size();
@@ -1285,7 +1293,7 @@ index 7b3185a..c602bfe 100644
      if (!warm_total) return;
      bool parallel = SDL_GL_ExtensionSupported("GL_KHR_parallel_shader_compile") ||
                      SDL_GL_ExtensionSupported("GL_ARB_parallel_shader_compile");
-@@ -531,19 +757,30 @@ void warm_start() {
+@@ -531,19 +758,30 @@ void warm_start() {
  
  // once per turn of the renderer's loop: start a few, finish the ready ones
  void warm_poll() {
@@ -1320,7 +1328,7 @@ index 7b3185a..c602bfe 100644
          if (!w->second.started) { ++w; continue; }
          GLint done = 0;
          glGetProgramiv(w->second.l.p, GL_COMPLETION_STATUS_KHR, &done);
-@@ -556,17 +793,124 @@ void warm_poll() {
+@@ -556,17 +794,179 @@ void warm_poll() {
          w = warming.erase(w);
      }
      if (warming.empty()) {
@@ -1336,12 +1344,67 @@ index 7b3185a..c602bfe 100644
 +// --prepare-shaders: every listed program before the game starts, behind a
 +// progress bar. Each is drawn with once as well: NVIDIA's driver finishes a
 +// program at its first draw, which costs tens of ms the first time ever.
++// The window's size in pixels. With opt.pixels 1 on Wayland the picture handed to the desktop is
++// made three quarters of the screen's own pixels each way (on a 4K panel at 2x: 2880 x 1620, which
++// the desktop enlarges by a third), through the window's wl_egl_window and wp_viewport: SDL has
++// no setting between the desktop's size and every pixel. The libraries are looked up as the
++// program runs, so that nothing else needs them.
++std::atomic<uint64_t> swap_ns{0}, swap_count{0};      // time in SDL_GL_SwapWindow, for pace()
++void window_pixels(int* w, int* h) {
++    SDL_GetWindowSizeInPixels(win, w, h);
++#ifdef __linux__
++    if (opt.pixels != 1) return;
++    static void (*resize)(void*, int, int, int, int);
++    static void (*attached)(void*, int*, int*);
++    static void (*marshal)(void*, uint32_t, const void*, uint32_t, uint32_t, ...);
++    static uint32_t (*version)(void*);
++    static int tried = 0;
++    if (!tried) {
++        tried = 1;
++        void* e = dlopen("libwayland-egl.so.1", RTLD_NOW);
++        void* c = dlopen("libwayland-client.so.0", RTLD_NOW);
++        if (e && c) {
++            resize = (decltype(resize))dlsym(e, "wl_egl_window_resize");
++            attached = (decltype(attached))dlsym(e, "wl_egl_window_get_attached_size");
++            marshal = (decltype(marshal))dlsym(c, "wl_proxy_marshal_flags");
++            version = (decltype(version))dlsym(c, "wl_proxy_get_version");
++        }
++    }
++    SDL_PropertiesID props = SDL_GetWindowProperties(win);
++    void* egl = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_EGL_WINDOW_POINTER, nullptr);
++    void* view = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_VIEWPORT_POINTER, nullptr);
++    // how much the desktop enlarges: not the window's own scale, which is 1 for a window like this
++    SDL_DisplayID disp = SDL_GetDisplayForWindow(win);
++    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(disp);
++    float scale = std::max(SDL_GetDisplayContentScale(disp), mode ? mode->pixel_density : 1.f);
++    if (!resize || !attached || !marshal || !version || !egl || !view || scale <= 1.01f) {
++        static bool said = false;
++        if (!said) rt_log("video: --pixels middle is not possible here (library %d, window %d, viewport %d, scale %.2f, driver %s)",
++                          resize && attached && marshal && version, egl != nullptr, view != nullptr, scale, SDL_GetCurrentVideoDriver());
++        said = true;
++        return;
++    }
++    int lw = 0, lh = 0;
++    SDL_GetWindowSize(win, &lw, &lh);
++    int bw = (int)std::lround(lw * scale * 0.75), bh = (int)std::lround(lh * scale * 0.75);
++    if (lw <= 0 || lh <= 0) return;
++    static int was_w = 0, was_h = 0, was_lw = 0, was_lh = 0;
++    int aw = 0, ah = 0;
++    attached(egl, &aw, &ah);
++    if (bw != was_w || bh != was_h || lw != was_lw || lh != was_lh || (aw && (aw != bw || ah != bh))) {
++        resize(egl, bw, bh, 0, 0);                                     // from the next picture on
++        marshal(view, 2, nullptr, version(view), 0, lw, lh);           // wp_viewport.set_destination
++        was_w = bw; was_h = bh; was_lw = lw; was_lh = lh;
++    }
++    *w = bw; *h = bh;
++#endif
++}
 +// False: the window was closed.
 +bool prepare_shaders() {
 +    auto t0 = Clock::now();
 +    auto bar = [&](double part) {
 +        int w = 0, h = 0;
-+        SDL_GetWindowSizeInPixels(win, &w, &h);
++        window_pixels(&w, &h);
 +        glBindFramebuffer(GL_FRAMEBUFFER, 0);
 +        auto box = [&](int x, int y, int bw, int bh, float c) {
 +            glEnable(GL_SCISSOR_TEST);
@@ -1447,7 +1510,7 @@ index 7b3185a..c602bfe 100644
      std::string vs, fs;
      gx_shader_gen(bp, xf, vflags, vs, fs);
      std::string source = vs + '\0' + fs;
-@@ -580,12 +924,48 @@ GLuint program_for(uint8_t vflags) {
+@@ -580,12 +980,48 @@ GLuint program_for(uint8_t vflags) {
      auto t0 = Clock::now();
      GLuint p = 0;
      const char* how = "linked";
@@ -1501,7 +1564,7 @@ index 7b3185a..c602bfe 100644
      } else if ((p = load_program(hash))) {
          ++cnt.cached;
      } else if ((p = link(vs, fs))) {
-@@ -593,6 +973,7 @@ GLuint program_for(uint8_t vflags) {
+@@ -593,6 +1029,7 @@ GLuint program_for(uint8_t vflags) {
          save_program(p, hash);
      }
      double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -1509,7 +1572,7 @@ index 7b3185a..c602bfe 100644
      if (tell && ms >= 20) rt_log("video: program %llu %s in %.1f ms", (unsigned long long)cnt.programs, how, ms);
      list_add(vflags, source, hash);
      programs_by_source.emplace(std::move(source), p);
-@@ -690,8 +1071,10 @@ void bind_textures() {
+@@ -690,8 +1127,10 @@ void bind_textures() {
          if (!(used >> m & 1)) continue;
          GLuint name = 0;
          if (map_src[m] >> 32) {
@@ -1522,7 +1585,7 @@ index 7b3185a..c602bfe 100644
          } else {
              auto it = texs.find((uint32_t)map_src[m]);
              if (it != texs.end()) name = it->second.name;
-@@ -705,6 +1088,8 @@ void bind_textures() {
+@@ -705,6 +1144,8 @@ void bind_textures() {
              glSamplerParameteri(s, GL_TEXTURE_WRAP_T, wrap[m0 >> 2 & 3]);
              glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, (m0 >> 4 & 1) ? GL_LINEAR : GL_NEAREST);
              glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, minf[m0 >> 5 & 7]);
@@ -1531,7 +1594,7 @@ index 7b3185a..c602bfe 100644
              glSamplerParameterf(s, GL_TEXTURE_LOD_BIAS, (float)(int8_t)(m0 >> 9 & 0xFF) / 32.0f);
              glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, (float)(m1 & 0xFF) / 16.0f);
              glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, (float)(m1 >> 8 & 0xFF) / 16.0f);
-@@ -729,7 +1114,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -729,7 +1170,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
      if (tri && cull == 3) return;
      GLuint prog = program_for(vflags);
      if (!prog) return;
@@ -1540,7 +1603,7 @@ index 7b3185a..c602bfe 100644
      glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
      glUseProgram(prog);
  
-@@ -791,6 +1176,15 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -791,6 +1232,15 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
          xf_hi = 0;
      }
      set_ps_uniforms();
@@ -1556,7 +1619,7 @@ index 7b3185a..c602bfe 100644
      bind_textures();
  
      if (efb_dumping() && std::getenv("WIIKIT_DRAWLOG")) {         // debugging: where each draw lands
-@@ -816,9 +1210,16 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -816,9 +1266,16 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
      size_t bytes = (size_t)n * sizeof(GVtx);
      // a draw never straddles two quarters; offsets stay whole vertices
      size_t q = vbo_off / VBO_QUARTER;
@@ -1574,7 +1637,7 @@ index 7b3185a..c602bfe 100644
          vbo_off = (q * VBO_QUARTER + sizeof(GVtx) - 1) / sizeof(GVtx) * sizeof(GVtx);
          if (vbo_fence[q]) {
              glClientWaitSync(vbo_fence[q], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
-@@ -826,7 +1227,10 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -826,7 +1283,10 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
              vbo_fence[q] = nullptr;
          }
      }
@@ -1586,7 +1649,7 @@ index 7b3185a..c602bfe 100644
      static std::vector<GLint> firsts;
      static std::vector<GLsizei> counts;
      static std::vector<const void*> offsets;
-@@ -834,13 +1238,13 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -834,13 +1294,13 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
      counts.clear();
      for (uint32_t i = 0, at = 0, k; i < npieces; ++i) {       // the pieces' vertices, one after another
          std::memcpy(&k, pieces, 4);
@@ -1602,7 +1665,7 @@ index 7b3185a..c602bfe 100644
      GLenum mode;
      switch (prim) {
      case 0x80: case 0x88:                                      // quads: a static index buffer of their triangles
-@@ -916,6 +1320,187 @@ void copy_readback(uint32_t addr) {
+@@ -916,6 +1376,187 @@ void copy_readback(uint32_t addr) {
      rb_cv.notify_all();
  }
  
@@ -1790,7 +1853,7 @@ index 7b3185a..c602bfe 100644
  void exec(const std::vector<uint8_t>& data) {
      const uint8_t* p = data.data();
      const uint8_t* end = p + data.size();
-@@ -928,12 +1513,24 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -928,12 +1569,24 @@ void exec(const std::vector<uint8_t>& data) {
              p += 4u * n;
              xf_lo = std::min<uint32_t>(xf_lo, a);
              xf_hi = std::max<uint32_t>(xf_hi, a + n);
@@ -1816,7 +1879,7 @@ index 7b3185a..c602bfe 100644
              for (uint32_t i = 0; i < pieces; ++i) {
                  uint32_t n = rd<uint32_t>(p);
                  p += (size_t)n * sizeof(GVtx);
-@@ -945,10 +1542,10 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -945,10 +1598,10 @@ void exec(const std::vector<uint8_t>& data) {
              uint32_t id = rd<uint32_t>(p);
              int w = rd<uint16_t>(p), h = rd<uint16_t>(p), levels = rd<uint8_t>(p);
              Tex& t = texs[id];
@@ -1829,7 +1892,7 @@ index 7b3185a..c602bfe 100644
                  p += (size_t)lw * lh * 4;
              }
              map_src[m] = id;
-@@ -957,12 +1554,139 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -957,12 +1610,139 @@ void exec(const std::vector<uint8_t>& data) {
          case VC_TEXBIND: { uint8_t m = rd<uint8_t>(p); map_src[m] = rd<uint32_t>(p); break; }
          case VC_TEXEFB: { uint8_t m = rd<uint8_t>(p); map_src[m] = 1ull << 32 | rd<uint32_t>(p); break; }
          case VC_FRAME: break;
@@ -1970,7 +2033,7 @@ index 7b3185a..c602bfe 100644
  // ---- presenting -----------------------------------------------------------------------------------
  uint32_t crc_table[256];
  uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0xFFFFFFFFu) {
-@@ -1480,8 +2204,15 @@ void update_pad() {
+@@ -1480,10 +2260,17 @@ void update_pad() {
      for (int i = 0; i < 4; ++i) classic[i] = c[i];
  }
  
@@ -1985,9 +2048,12 @@ index 7b3185a..c602bfe 100644
 +        shown = s;
 +    }
      int ww = 0, wh = 0;
-     SDL_GetWindowSizeInPixels(win, &ww, &wh);
+-    SDL_GetWindowSizeInPixels(win, &ww, &wh);
++    window_pixels(&ww, &wh);
      glBindFramebuffer(GL_FRAMEBUFFER, 0);
-@@ -1492,7 +2223,7 @@ void present() {
+     glDisable(GL_SCISSOR_TEST);
+     glColorMask(1, 1, 1, 1);
+@@ -1492,7 +2279,7 @@ void present() {
      auto it = xfbs.find(xfb_addr.load());
      if (it == xfbs.end()) it = xfbs.find(last_xfb);
      if (it != xfbs.end() && ww > 0 && wh > 0) {
@@ -1996,10 +2062,41 @@ index 7b3185a..c602bfe 100644
          Rect r = picture_rect((float)ww, (float)wh);
          int dx = (int)std::lround(r.x), dy = (int)std::lround(r.y);
          int dw = (int)std::lround(r.w), dh = (int)std::lround(r.h);
-@@ -1512,6 +2243,50 @@ void present() {
+@@ -1509,7 +2296,79 @@ void present() {
+         std::snprintf(name, sizeof name, "/frame_%06llu.png", (unsigned long long)cnt.presents);
+         write_png(std::string(opt.dump_dir) + name, ww, wh, flip.data());
+     }
++    auto before = Clock::now();
      SDL_GL_SwapWindow(win);
- }
- 
++    swap_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - before).count();
++    ++swap_count;
++}
++
++// With the frame cap raised: is the screen taking pictures as fast as they come? Handing one over
++// should take no time. Where it has to wait (a laptop passing 4K pictures from one graphics card
++// to the other took 17 ms each at 120 a second, and showed 37) the rate comes down a tenth a second
++// until it does not, and that rate is kept: at the rate such a screen can take, it is smooth.
++// Called once a second with the frames a second just shown.
++void pace(double fps) {
++    uint64_t n = swap_count.exchange(0), ns = swap_ns.exchange(0);
++    double asked = rt_step_rate_asked();
++    if (asked <= 0 || !n || rt_step_rate() <= 0) return;
++    static double limit = 0, ceiling = 0;
++    static int calm = 0;
++    if (limit <= 0) limit = asked;
++    double ms = (double)ns / 1e6 / (double)n;
++    if (ms > 1.0 && limit > 60) {
++        ceiling = limit * 0.97;
++        limit = std::max(60.0, std::min(limit, std::max(fps, 60.0) * 1.25) * 0.9);
++        calm = 0;
++        rt_log("video: showing a picture takes %.1f ms: the frame cap comes down to %.0f", ms, limit);
++    } else if (ms < 0.5 && limit < asked && ++calm >= 20 && (ceiling <= 0 || limit * 1.04 < ceiling)) {
++        limit = std::min(asked, limit * 1.04);                         // room again? try a little more
++        calm = 0;
++    }
++    rt_step_limit(limit < asked ? limit : 0);
++}
++
 +// --smooth: at a retrace that shows a new frame the picture in between goes first,
 +// and the frame itself half a retrace later. Called between draws too: drawing the
 +// next frame must not hold up the one being shown.
@@ -2042,12 +2139,10 @@ index 7b3185a..c602bfe 100644
 +        before = t;
 +    }
 +    in = false;
-+}
-+
+ }
+ 
  void setup() {
-     glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
-     glDisable(GL_DITHER);
-@@ -1670,7 +2445,11 @@ bool video_copy_read(uint32_t addr, int w, int h, std::vector<uint8_t>& rgba) {
+@@ -1670,7 +2529,11 @@ bool video_copy_read(uint32_t addr, int w, int h, std::vector<uint8_t>& rgba) {
      return true;
  }
  
@@ -2060,7 +2155,7 @@ index 7b3185a..c602bfe 100644
  void video_set_lines(uint32_t n) { vi_lines.store(n); }
  std::atomic<bool> want_relative{false};
  std::mutex motion_mx;
-@@ -1694,10 +2473,39 @@ void video_set_rumble(int chan, bool on) {
+@@ -1694,10 +2557,39 @@ void video_set_rumble(int chan, bool on) {
      if (chan >= 0 && chan < 4) rumble_want[chan] = on;
  }
  void video_retrace() {
@@ -2100,7 +2195,7 @@ index 7b3185a..c602bfe 100644
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1716,7 +2524,12 @@ void video_run(const char* title) {
+@@ -1716,7 +2608,12 @@ void video_run(const char* title) {
      // fullscreen is SDL's borderless one at the desktop's mode: the other
      // windows stay, and the picture keeps its shape with bars at the sides
      int w0 = opt.window_w ? opt.window_w : (opt.widescreen ? 1280 : 960), h0 = opt.window_h ? opt.window_h : 720;
@@ -2109,18 +2204,19 @@ index 7b3185a..c602bfe 100644
 +    // Passing 4K pictures from one graphics card to the other (a laptop's own screen) can take
 +    // longer than a frame above 60 a second: --pixels desktop, or the menu's "Screen pixels".
      SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
-+    if (opt.every_pixel) wflags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
++    if (opt.pixels == 2) wflags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
      if (opt.fullscreen) wflags |= SDL_WINDOW_FULLSCREEN;
      win = SDL_CreateWindow(title, w0, h0, wflags);
      if (!win) rt_die("video: SDL_CreateWindow: %s", SDL_GetError());
-@@ -1734,16 +2547,26 @@ void video_run(const char* title) {
+@@ -1734,16 +2631,26 @@ void video_run(const char* title) {
      load_keys(opt.keys.empty() ? std::string("keys.txt") : opt.keys);
      if (opt.scale <= 0) {
          // enough EFB lines for the screen's height at the window's first
 -        // size: 3 for 1080 or 1440 lines, 2 for 720
 +        // size: 3 for 1080 or 1440 lines, 2 for 720, 5 for 2160
          int ww = 0, wh = 0;
-         SDL_GetWindowSizeInPixels(win, &ww, &wh);
+-        SDL_GetWindowSizeInPixels(win, &ww, &wh);
++        window_pixels(&ww, &wh);
          float aspect = opt.widescreen ? 16.0f / 9 : 4.0f / 3;
          float sh = std::min((float)wh, (float)ww / aspect);
 -        S = std::clamp((int)std::ceil(sh / 480 - 0.01f), 1, 4);
@@ -2142,20 +2238,27 @@ index 7b3185a..c602bfe 100644
  
      auto t0 = Clock::now(), t_title = t0;
      uint64_t frames_then = 0;
-@@ -1791,6 +2614,12 @@ void video_run(const char* title) {
+@@ -1791,6 +2698,12 @@ void video_run(const char* title) {
              std::_Exit(0);
          }
          update_pad();
 +        {
 +            static int pw = 0, ph = 0;                       // the window's size in pixels, when it changes
 +            int ww = 0, wh = 0;
-+            SDL_GetWindowSizeInPixels(win, &ww, &wh);
++            window_pixels(&ww, &wh);
 +            if (ww != pw || wh != ph) rt_log("video: window %d x %d pixels, the game drawn at %d x %d", pw = ww, ph = wh, EFB_W * S, 480 * S);
 +        }
          {
              bool rel = want_relative && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS);
              if (rel != SDL_GetWindowRelativeMouseMode(win)) SDL_SetWindowRelativeMouseMode(win, rel);
-@@ -1812,7 +2641,19 @@ void video_run(const char* title) {
+@@ -1806,13 +2719,26 @@ void video_run(const char* title) {
+             char buf[256];
+             std::snprintf(buf, sizeof buf, "%s  |  %.1f fps", base_title.c_str(), (double)(cnt.frames - frames_then) / s);
+             SDL_SetWindowTitle(win, buf);
++            pace((double)(cnt.frames - frames_then) / s);
+             if (g_vperf_on && cnt.frames > frames_then) {
+                 double f = (double)(cnt.frames - frames_then);
+                 auto ms = [&](std::atomic<uint64_t>& a) { return (double)a.exchange(0) / 1e6 / f; };
                  double vtx = ms(g_vperf.vtx), tex = ms(g_vperf.tex), wait = ms(g_vperf.wait), draw = ms(g_vperf.draw),
                         pres = ms(g_vperf.present);
                  rt_log("perf: %.1f fps; frame %.1f ms; game thread: vertices %.1f, textures %.1f, waiting for the renderer %.1f; "
@@ -2176,7 +2279,7 @@ index 7b3185a..c602bfe 100644
              }
              frames_then = cnt.frames;
              t_title = now;
-@@ -1830,19 +2671,37 @@ void video_run(const char* title) {
+@@ -1830,19 +2756,37 @@ void video_run(const char* title) {
              if (c.readback) { if (c.copy) copy_readback(c.copy); else efb_readback(); busy = true; continue; }
              auto te = Clock::now();
              exec(c.data);
@@ -2219,7 +2322,7 @@ index 7b3185a..c602bfe 100644
              auto tp = Clock::now();
              present();
 diff --git i/runtime/video.h w/runtime/video.h
-index 3853216..3e4b680 100644
+index 3853216..45a1192 100644
 --- i/runtime/video.h
 +++ w/runtime/video.h
 @@ -42,6 +42,8 @@ enum : uint8_t { VTX_COL0 = 1, VTX_COL1 = 2, VTX_NRM = 4, VTX_NBT = 8 };
@@ -2239,17 +2342,20 @@ index 3853216..3e4b680 100644
      int frames_ahead = 2;                    // frames the game may record before the renderer draws them
      const char* dump_dir = nullptr;          // PNGs of presented frames
      int dump_every = 60;                     // one PNG every N retraces
-@@ -78,6 +81,9 @@ struct VideoOptions {
+@@ -78,6 +81,12 @@ struct VideoOptions {
      // the background as the game starts, before it first draws with them.
      std::string shader_list;                 // the list this machine's runs add to; empty = none
      std::vector<std::string> shader_lists;   // lists only read (--shader-list): a port's own
 +    bool prepare_shaders = false;               // make every listed program before the game starts
-+    bool every_pixel = true;                    // of a screen the desktop scales; false: the desktop's size, enlarged by it
++    // On a screen the desktop scales: 2 every pixel, 0 the desktop's size (enlarged by it), 1 three
++    // quarters of every pixel each way, for a laptop that cannot pass them all between its two
++    // graphics cards fast enough (Wayland only; elsewhere as 0).
++    int pixels = 2;
 +    bool smooth = false;                        // draw a frame in between every two of the game's
      int input = -1;                          // channel 1's sources, INPUT_MODE_* (windows.h has INPUT_*); -1: the key file's
  };
  enum { INPUT_MODE_AUTO, INPUT_MODE_PAD, INPUT_MODE_KEYBOARD };
-@@ -125,3 +131,4 @@ void write_png(const std::string& path, int w, int h, const uint8_t* rgba);   //
+@@ -125,3 +134,4 @@ void write_png(const std::string& path, int w, int h, const uint8_t* rgba);   //
  // Runs the window and the renderer on the calling thread (the process's main
  // thread) until the window is closed; the game runs on its own threads.
  void video_run(const char* title);
@@ -2433,7 +2539,7 @@ index 0000000..6701963
 +void rt_watch_report(const char*) {}
 +#endif
 diff --git i/runtime/wiiboot.cpp w/runtime/wiiboot.cpp
-index 1596705..f8dbece 100644
+index 1596705..9f216bf 100644
 --- i/runtime/wiiboot.cpp
 +++ w/runtime/wiiboot.cpp
 @@ -4,7 +4,11 @@
@@ -2473,8 +2579,8 @@ index 1596705..f8dbece 100644
 +
 +static MenuAdd m_smooth({"smooth", "Frame generation", "Draws a picture in between every two. For computers that cannot raise the frame cap; off while it is raised.",
 +                         {{"off", "Off"}, {"on", "On"}}, "off"});
-+static MenuAdd m_pixels({"pixels", "Screen pixels", "On a screen the desktop enlarges (a 4K laptop panel at 2x), every pixel is sharpest. A laptop that draws on one graphics card and shows on the other may not pass that many pixels across more than 60 to 75 times a second: choose the desktop's size to raise the frame cap further.",
-+                         {{"full", "Every pixel (sharpest)"}, {"desktop", "The desktop's size (softer, faster above 60)"}}, "full"});
++static MenuAdd m_pixels({"pixels", "Screen pixels", "For a screen the desktop enlarges (a 4K laptop panel at 2x). A laptop that draws on one graphics card and shows on the other can only pass so many pixels across each second, and the raised frame cap comes down by itself to what passes: fewer pixels, more frames.",
++                         {{"full", "Every pixel (sharpest)"}, {"middle", "Three quarters (sharp, more frames)"}, {"desktop", "The desktop's size (softest, most frames)"}}, "full"});
 +static MenuAdd m_prepare({"prepare", "Prepare all shaders", "A longer start, fewer pauses while playing.", {{"off", "Off"}, {"on", "On"}}, "off"});
 +
  int main(int argc, char** argv) {
@@ -2501,7 +2607,7 @@ index 1596705..f8dbece 100644
 +        vo.aniso = std::atoi(menu_value("aniso").c_str());
 +        vo.fullscreen = menu_value("screen") == "full";
 +        vo.prepare_shaders = menu_value("prepare") == "on";
-+        vo.every_pixel = menu_value("pixels") != "desktop";
++        vo.pixels = menu_value("pixels") == "desktop" ? 0 : menu_value("pixels") == "middle" ? 1 : 2;
 +        double fps = std::atof(menu_value("fps").c_str());               // a port's own setting; "" is 0
 +        if (fps > 0) rt_set_step_rate(fps);
 +        vo.smooth = menu_value("smooth") == "on" && fps <= 0;
@@ -2518,7 +2624,7 @@ index 1596705..f8dbece 100644
          else if (!std::strcmp(argv[i], "--keys") && i + 1 < argc) vo.keys = argv[++i];
 +        else if (!std::strcmp(argv[i], "--prepare-shaders")) vo.prepare_shaders = true;
 +        else if (!std::strcmp(argv[i], "--smooth")) vo.smooth = true;
-+        else if (!std::strcmp(argv[i], "--pixels") && i + 1 < argc) vo.every_pixel = std::strcmp(argv[++i], "desktop") != 0;
++        else if (!std::strcmp(argv[i], "--pixels") && i + 1 < argc) { ++i; vo.pixels = !std::strcmp(argv[i], "desktop") ? 0 : !std::strcmp(argv[i], "middle") ? 1 : 2; }
 +        else if (!std::strcmp(argv[i], "--fps") && i + 1 < argc) rt_set_step_rate(std::atof(argv[++i]));
          else if (!std::strcmp(argv[i], "--shader-list") && i + 1 < argc) vo.shader_lists.push_back(argv[++i]);
          else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) {

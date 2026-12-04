@@ -100,10 +100,15 @@ Nothing here changes the game unless one of these is given.
   them. `MENU=0 run.sh` skips it. Options given to `run.sh` win over the menu's.
 - The window now asks for every pixel of a screen the desktop scales (a 4K panel at 2x was drawn at
   1080 lines and blown up), and the automatic resolution goes up to 5x for it.
-- The menu's "Screen pixels" (`--pixels desktop`): on a laptop whose screen hangs off the built-in
-  graphics card, each picture the NVIDIA card draws is passed across. At 3840 x 2160 that held a
-  run asked for 120 to 37-58 frames a second (10-17 ms presenting each); at the desktop's 1920 x 1080
-  the same run held 117. Softer, as the desktop enlarges it.
+- The menu's "Screen pixels" (`--pixels full|middle|desktop`), and the cap that finds its own level.
+  On a laptop whose screen hangs off the built-in graphics card, each picture the NVIDIA card draws
+  is passed across, and only so many pixels pass a second. Asked for more, showing a picture
+  stalls: at 3840 x 2160 and 120 asked, 17 ms each and 37 frames a second shown. Now the renderer
+  times the hand-over (`pace` in video.cpp) and brings the cap down a tenth a second until it does
+  not stall (`rt_step_limit`), then tries a little more now and then. Measured on that laptop, 120
+  asked, internal resolution 3x: every pixel settles at 72 to 75 (up to 97 in a light place); three
+  quarters (2880 x 1620, through the window's `wl_egl_window` and `wp_viewport`, Wayland only) at
+  83 to 90; the desktop's size (1920 x 1080, enlarged by the desktop) at about 105, the game's limit.
 - The game has a second clock, for its scripts: `PandoraFrameTime` (8000C9CC, hooked through
   `hooks.txt`) notes a frame's length as 16 ms every frame, and a script's wait counts that down. With
   the cap raised it now notes the step's real length: a 2.40 s wait in the opening scene takes 2.40 s

@@ -44,6 +44,14 @@ void where() {
     double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (t < next) return;
     next = t + 0.5;
+    if (watch && std::strstr(watch, "abs")) {          // an address: needs no hero
+        if (t < (walk ? std::atof(walk) : 0)) return;
+        unsigned off = 0, size = 0; char file[256] = "watch.txt";
+        std::sscanf(watch, "%x,%x,%255[^,]", &off, &size, file);
+        if (watched != off) { watched = off; rt_watch(off, size); report = t + 6; }
+        if (t > report) { report = t + 6; rt_watch_report(file); }
+        return;
+    }
     PPCContext c = *wpad_context_get();
     uint32_t back = c.r[1];
     c.r[1] = (c.r[1] - 0x200) & ~15u;
