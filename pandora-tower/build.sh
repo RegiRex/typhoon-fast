@@ -25,6 +25,8 @@ if [ ! -d wiikit ]; then
 fi
 # The Android changes The Last Story's runtime has had since (OpenGL ES speed, sound buffer, face buttons);
 # nothing changes on Linux. Also applied to a copy of wiikit made before this patch existed.
+# the Vulkan patch sits on top of the Android one, so once it is in, the Android one is too
+git -C wiikit apply --reverse --check "$HERE/wiikit-pandora-vulkan.patch" 2>/dev/null ||
 git -C wiikit apply --reverse --check "$HERE/wiikit-pandora-android.patch" 2>/dev/null ||
     git -C wiikit apply "$HERE/wiikit-pandora-android.patch"
 # Vulkan (the default; OpenGL stays a setting): the renderer's hooks, and the layer every game shares
