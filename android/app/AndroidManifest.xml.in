@@ -7,7 +7,7 @@
     <application android:label="@LABEL@" android:icon="@android:drawable/sym_def_app_icon"
         android:allowBackup="false" android:extractNativeLibs="false" android:isGame="true" android:hasCode="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
-        <activity android:name="io.github.regirex.typhoon.StartActivity" android:exported="true" android:screenOrientation="sensorLandscape">
+        <activity android:name="io.github.regirex.typhoon.StartActivity" android:exported="true" android:screenOrientation="landscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -15,7 +15,7 @@
         </activity>
         <!-- Its own process: the runtime ends with exit(), and a second start needs fresh memory. -->
         <activity android:name="io.github.regirex.typhoon.GameActivity" android:exported="false" android:process=":game"
-            android:screenOrientation="sensorLandscape" android:launchMode="singleTask"
+            android:screenOrientation="landscape" android:launchMode="singleTask"
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density" />
     </application>
 </manifest>

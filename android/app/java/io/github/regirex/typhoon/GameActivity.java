@@ -25,6 +25,12 @@ public class GameActivity extends SDLActivity {
         super.onCreate(b);
     }
 
+    /** Held in landscape, never turned over with the device: the picture stays put while playing, and a
+     *  motion control later reads the device in one known orientation. (SDL would pick sensor landscape.) */
+    @Override public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+    }
+
     @Override protected String[] getLibraries() { return new String[] {"SDL3", "main"}; }
 
     @Override protected String[] getArguments() {
