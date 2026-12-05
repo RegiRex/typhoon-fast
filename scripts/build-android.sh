@@ -22,6 +22,8 @@ pandora-tower)
     EXTRA="$ROOT/pandora-tower/pandora.cmake"; SHADERS="$ROOT/pandora-tower/shaderlist.txt"; OPT=-O2
     [ -f "$BUILD/extract/image.txt" ] && [ -d "$WORK/wiikit" ] || { echo "Run pandora-tower/build.sh first."; exit 1; }
     # The Android changes The Last Story's runtime has had since Pandora's Tower's was made (also in pandora-tower/build.sh)
+    # the Vulkan patch sits on top of the Android one, so once it is in, the Android one is too
+    git -C "$WORK/wiikit" apply --reverse --check "$ROOT/pandora-tower/wiikit-pandora-vulkan.patch" 2>/dev/null ||
     git -C "$WORK/wiikit" apply --reverse --check "$ROOT/pandora-tower/wiikit-pandora-android.patch" 2>/dev/null ||
         git -C "$WORK/wiikit" apply "$ROOT/pandora-tower/wiikit-pandora-android.patch"
     # Vulkan (also in pandora-tower/build.sh)
