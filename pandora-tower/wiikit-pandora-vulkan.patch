@@ -45,7 +45,7 @@ index 9974492..5ebb2ee 100644
  target_link_libraries(wiikit_hw PUBLIC SDL3::SDL3)
  foreach(t wiikit_core wiikit_stub wiikit_hw)
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 37c816e..4975d05 100644
+index 37c816e..8aaf2bb 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -145,6 +145,18 @@ int32_t s10(uint32_t v) { return (int32_t)((v & 0x3FF) << 22) >> 22; }
@@ -108,7 +108,17 @@ index 37c816e..4975d05 100644
          std::string t = "Preparing shaders: " + std::to_string((int)(100 * part)) + "%";
          SDL_SetWindowTitle(win, t.c_str());
      };
-@@ -2303,7 +2317,7 @@ void present(bool mid = false) {
+@@ -901,7 +915,9 @@ bool prepare_shaders() {
+     }
+     size_t k = 0;
+     glBindVertexArray(vao);
++    // Vulkan: a draw here would only make a pipeline for this made-up state, never the game's own
+     for (auto& [source, p] : programs_by_source) {
++        if (g_vulkan) break;
+         ++k;
+         if (!p) continue;
+         glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
+@@ -2303,7 +2319,7 @@ void present(bool mid = false) {
          write_png(std::string(opt.dump_dir) + name, ww, wh, flip.data());
      }
      auto before = Clock::now();
@@ -117,7 +127,7 @@ index 37c816e..4975d05 100644
      swap_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - before).count();
      ++swap_count;
  }
-@@ -2618,18 +2632,37 @@ void video_run(const char* title) {
+@@ -2618,18 +2634,37 @@ void video_run(const char* title) {
      // drawn at half the lines and the desktop blows it up, which blurs it.
      // Passing 4K pictures from one graphics card to the other (a laptop's own screen) can take
      // longer than a frame above 60 a second: --pixels desktop, or the menu's "Screen pixels".
