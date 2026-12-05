@@ -950,7 +950,10 @@ void make_swapchain() {
     VkSurfaceTransformFlagBitsKHR pre = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
                                             ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
     if (ext.width == UINT32_MAX) ext = {(uint32_t)std::max(1, ww), (uint32_t)std::max(1, wh)};
-    else if (turned && pre == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) std::swap(ext.width, ext.height);
+    // The system turns the picture (no pre-rotation): the images are the window's own shape, the size
+    // video.cpp works in. Android may give currentExtent in the panel's own (portrait) shape.
+    else if (turned && pre == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR && ww > 0 && wh > 0) ext = {(uint32_t)ww, (uint32_t)wh};
+    else if (turned) std::swap(ext.width, ext.height);
     ext.width = std::clamp(ext.width, caps.minImageExtent.width, std::max(caps.minImageExtent.width, caps.maxImageExtent.width));
     ext.height = std::clamp(ext.height, caps.minImageExtent.height, std::max(caps.minImageExtent.height, caps.maxImageExtent.height));
     if (!ext.width || !ext.height) return;            // minimised
