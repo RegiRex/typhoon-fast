@@ -21,6 +21,17 @@ public class GameActivity extends SDLActivity {
             Os.setenv("WIIKIT_PERF", "1", true);       // the speed, once a second
             for (int i = 0; i + 1 < Game.ENV.length; i += 2) Os.setenv(Game.ENV[i], Game.ENV[i + 1], true);
             if (Options.get(this, "drawing").equals("plain")) Os.setenv("WIIKIT_ES_PLAIN", "1", true);
+            // For testing over USB without a new build: env.txt next to the log, one NAME=VALUE a line
+            // (e.g. WIIKIT_RENDERER=gl, WIIKIT_VK_NO_DUAL=1). Delete the file to go back to normal.
+            File env = new File(out, "env.txt");
+            if (env.isFile()) {
+                try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(env))) {
+                    for (String line; (line = r.readLine()) != null;) {
+                        int eq = line.indexOf('=');
+                        if (eq > 0 && !line.startsWith("#")) Os.setenv(line.substring(0, eq).trim(), line.substring(eq + 1).trim(), true);
+                    }
+                } catch (java.io.IOException e) { android.util.Log.e("typhoon", "env.txt", e); }
+            }
         } catch (ErrnoException e) { android.util.Log.e("typhoon", "no log file", e); }
         super.onCreate(b);
     }
