@@ -191,6 +191,10 @@ Batch& cur() { return batches[serial % NB]; }
 
 void submit(bool present = false);
 void wait_serial(uint64_t s);
+// WIIKIT_PERF: where the renderer's time goes, once a second (counts, and ns spent waiting)
+struct VkPerf { uint64_t passes = 0, submits = 0, ring_full = 0, reads = 0, fence_waits = 0, fence_ns = 0, sync_waits = 0, sync_ns = 0,
+                         acquire_ns = 0, present_ns = 0, barriers = 0, frames = 0; } vperf;
+inline uint64_t now_ns() { return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 // A buffer mapped once, in three parts: one for each batch. A batch that fills its part is submitted.
 struct Ring {
@@ -204,6 +208,7 @@ struct Ring {
         off = (off + align - 1) / align * align;
         if (off + n > part) {
             if (n > part) rt_die("vulkan: %zu bytes do not fit a ring of %zu", n, part);
+            ++vperf.ring_full;
             submit();
             at_serial = serial;
             off = 0;
@@ -318,10 +323,14 @@ VkImageAspectFlags aspect(const Image* im) { return im->depth ? VK_IMAGE_ASPECT_
 
 // Every barrier is a full one: simple, and the renderer changes an image's use only a few dozen
 // times a frame (EFB copies).
+// WIIKIT_VK_LEAN=1 (testing): an attachment drawn to again in the same layout gets no barrier of its own,
+// the render pass's dependencies order it (each one here waits for all the work before it)
+const bool lean_barriers = std::getenv("WIIKIT_VK_LEAN") != nullptr;
 void barrier(VkCommandBuffer cb, Image* im, VkImageLayout to) {
-    if (im->layout == to && to != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && to != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
-        to != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+    if (im->layout == to && to != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL &&
+        (lean_barriers || (to != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL && to != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)))
         return;
+    ++vperf.barriers;
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
@@ -775,6 +784,7 @@ bool begin_pass(GLuint fb) {
     bi.framebuffer = f;
     bi.renderArea = {{0, 0}, {(uint32_t)c->w, (uint32_t)c->h}};
     vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
+    ++vperf.passes;
     in_pass = true;
     pass_fb = fb;
     pass_rp = rp;
@@ -1103,7 +1113,9 @@ void acquire() {
     }
     if (!swapchain) return;
     for (int k = 0; k < 2; ++k) {
+        uint64_t t = now_ns();
         VkResult r = vkAcquireNextImageKHR(dev, swapchain, UINT64_MAX, cur().acquired, VK_NULL_HANDLE, &swap_index);
+        vperf.acquire_ns += now_ns() - t;
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
             swap_images[swap_index]->layout = VK_IMAGE_LAYOUT_UNDEFINED;
             acquire_wait = true;
@@ -1122,7 +1134,10 @@ void acquire() {
 void begin_batch() {
     Batch& b = cur();
     if (b.submitted) {
+        uint64_t t = now_ns();
         check(vkWaitForFences(dev, 1, &b.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        ++vperf.fence_waits;
+        vperf.fence_ns += now_ns() - t;
         done_serial = std::max(done_serial, b.serial);
         b.submitted = false;
     }
@@ -1180,6 +1195,7 @@ void submit(bool present) {
         si.pSignalSemaphores = &swap_ready[swap_index];
     }
     check(vkQueueSubmit(queue, 1, &si, b.fence), "vkQueueSubmit");
+    ++vperf.submits;
     b.submitted = true;
     if (show) {
         VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -1188,7 +1204,9 @@ void submit(bool present) {
         pi.swapchainCount = 1;
         pi.pSwapchains = &swapchain;
         pi.pImageIndices = &swap_index;
+        uint64_t t = now_ns();
         VkResult r = vkQueuePresentKHR(queue, &pi);
+        vperf.present_ns += now_ns() - t;
         if (r == VK_ERROR_SURFACE_LOST_KHR) new_surface();
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) make_swapchain();
         swap_index = UINT32_MAX;
@@ -1202,7 +1220,10 @@ void wait_serial(uint64_t s) {
     if (s >= serial) submit();
     Batch& b = batches[s % NB];
     if (b.serial == s && b.submitted) {
+        uint64_t t = now_ns();
         check(vkWaitForFences(dev, 1, &b.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        ++vperf.sync_waits;
+        vperf.sync_ns += now_ns() - t;
         done_serial = std::max(done_serial, s);
     }
 }
@@ -1854,6 +1875,7 @@ void read_image(Image* im, int x, int y, int w, int h, bool depth, void* out) {
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     uint64_t s = serial;
+    ++vperf.reads;
     submit();
     wait_serial(s);
     bool bgr = im->fmt == VK_FORMAT_B8G8R8A8_UNORM;
@@ -2227,6 +2249,18 @@ void vkgl_swap() {
     acquire();
     if (pre_rotate) turn_into_swapchain();
     submit(true);
+    ++vperf.frames;
+    static const bool tell = std::getenv("WIIKIT_PERF") != nullptr;
+    static uint64_t since = now_ns();
+    if (tell && now_ns() - since > 1000000000ull) {
+        double f = std::max<uint64_t>(1, vperf.frames);
+        rt_log("vkperf: a frame: %.1f passes, %.1f submits (%.2f for a full ring, %.2f readbacks), %.2f syncs waited %.1f ms, "
+               "batch fences %.1f ms, acquire %.1f ms, present %.1f ms, %.0f barriers",
+               vperf.passes / f, vperf.submits / f, vperf.ring_full / f, vperf.reads / f, vperf.sync_waits / f, vperf.sync_ns / f / 1e6,
+               vperf.fence_ns / f / 1e6, vperf.acquire_ns / f / 1e6, vperf.present_ns / f / 1e6, vperf.barriers / f);
+        vperf = VkPerf{};
+        since = now_ns();
+    }
     save_pipeline_cache(false);
 }
 
