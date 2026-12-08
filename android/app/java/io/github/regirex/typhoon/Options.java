@@ -19,6 +19,7 @@ final class Options {
         Map<String, String> m = new LinkedHashMap<>();
         for (String[] o : ALL) m.put(o[0], o[2]);
         m.put("screen", "full");
+        m.put("driver", Drivers.SYSTEM);                       // its choices are the files found (Drivers)
         try {
             for (String line : Files.readAllLines(file(c).toPath(), StandardCharsets.UTF_8)) {
                 String[] kv = line.split(" = ", 2);

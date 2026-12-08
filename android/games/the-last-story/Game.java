@@ -4,6 +4,8 @@ package io.github.regirex.typhoon;
 final class Game {
     static final String NAME = "The Last Story";
     static final String DISC_ID = "SLSEXJ";                 // North America
+    /** Offers a choice of Vulkan driver in the settings. */
+    static final boolean VULKAN = false;
     /** Set before the game starts, for its log. */
     static final String[] ENV = {"TLS_HITCH", "1"};        // frames later than 50 ms
     /** key, label, then value and its text in turn; the first value is the default. */

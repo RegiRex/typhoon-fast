@@ -21,6 +21,13 @@ public class GameActivity extends SDLActivity {
             Os.setenv("WIIKIT_PERF", "1", true);       // the speed, once a second
             for (int i = 0; i + 1 < Game.ENV.length; i += 2) Os.setenv(Game.ENV[i], Game.ENV[i + 1], true);
             if (Options.get(this, "drawing").equals("plain")) Os.setenv("WIIKIT_ES_PLAIN", "1", true);
+            // a Vulkan driver of the owner's choosing (Drivers), loaded by libadrenotools in vkgl.cpp
+            String[] driver = Drivers.prepare(this, Options.get(this, "driver"));
+            if (driver != null) {
+                Os.setenv("WIIKIT_VK_DRIVER_DIR", driver[0], true);
+                Os.setenv("WIIKIT_VK_DRIVER_NAME", driver[1], true);
+                Os.setenv("WIIKIT_VK_HOOK_DIR", getApplicationInfo().nativeLibraryDir, true);
+            }
             // For testing over USB without a new build: env.txt next to the log, one NAME=VALUE a line
             // (e.g. WIIKIT_RENDERER=gl, WIIKIT_VK_NO_DUAL=1). Delete the file to go back to normal.
             File env = new File(out, "env.txt");

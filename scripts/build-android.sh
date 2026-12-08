@@ -31,7 +31,8 @@ pandora-tower)
         git -C "$WORK/wiikit" apply "$ROOT/pandora-tower/wiikit-pandora-vulkan.patch"
     ln -sfn "$ROOT/vulkan/vkgl.cpp" "$WORK/wiikit/runtime/"
     . "$ROOT/vulkan/fetch.sh"
-    VULKAN=("-DWIIKIT_GLSLANG=$WIIKIT_GLSLANG" "-DWIIKIT_VULKAN_HEADERS=$WIIKIT_VULKAN_HEADERS") ;;
+    VULKAN=("-DWIIKIT_GLSLANG=$WIIKIT_GLSLANG" "-DWIIKIT_VULKAN_HEADERS=$WIIKIT_VULKAN_HEADERS"
+            "-DWIIKIT_ADRENOTOOLS=$WIIKIT_ADRENOTOOLS") ;;
 *) echo "Which game? the-last-story or pandora-tower"; exit 2 ;;
 esac
 B="$BUILD/android"; OUT="$ROOT/build/android/$GAME"
@@ -51,6 +52,10 @@ rm -rf "${OUT:?}"; mkdir -p "$OUT"/{classes,dex,stage/lib/arm64-v8a,stage/assets
 G="$OUT/stage/assets/game"; L="$OUT/stage/lib/arm64-v8a"; STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
 "$STRIP" -o "$L/libmain.so" "$(find "$B" -name libmain.so | head -1)"
 "$STRIP" -o "$L/libSDL3.so" "$SDL/lib/arm64-v8a/libSDL3.so"
+# libadrenotools' hooks, for a Vulkan driver of the player's choice (Pandora's Tower); Android loads them from the lib folder
+for h in main_hook hook_impl file_redirect_hook gsl_alloc_hook; do
+    f="$(find "$B" -name "lib$h.so" | head -1)"; [ -z "$f" ] || "$STRIP" -o "$L/lib$h.so" "$f"
+done
 cp -r "$BUILD"/extract/{sys,disc,ticket.bin,tmd.bin,partition.txt} "$G/disc/"
 cp -r "$BUILD/fonts" "$BUILD/recomp/symbols.tsv" "$G/"
 cp "$SHADERS" "$G/shaderlist.txt"
