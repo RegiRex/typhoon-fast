@@ -51,6 +51,8 @@ Vulkan's validation layer. All 1 569 programs of Pandora's Tower's shader list c
 | `WIIKIT_VK_VALIDATE=1` | Vulkan's validation layer, where installed (slow) |
 | `WIIKIT_VK_PRESENT=N` | the swapchain's present mode (0 immediate, 1 mailbox, 2 fifo) |
 | `WIIKIT_VK_NO_DUAL=1`, `WIIKIT_VK_NO_LOGIC=1` | as on a device without dual-source blending or logic ops |
+| `WIIKIT_VK_XF_SSBO=1` | the XF block as a storage buffer instead of a uniform block (a speed test) |
+| `WIIKIT_VK_NO_STAMPS=1`, `WIIKIT_VK_ONE_SUBMIT=1` | no GPU timestamps in the `vkgpu:` lines; the frame and the turn in one submission, as before |
 | `WIIKIT_VK_DRIVER_DIR`, `WIIKIT_VK_DRIVER_NAME`, `WIIKIT_VK_HOOK_DIR` | Android: load that Vulkan driver with libadrenotools (the app sets these from its "Vulkan driver" setting) |
 
 ### Another Vulkan driver on Android
