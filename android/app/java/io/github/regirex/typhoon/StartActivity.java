@@ -71,7 +71,9 @@ public class StartActivity extends Activity {
             finish();
         });
         rows.removeAllViews();
-        for (String[] o : Options.ALL) {
+        java.util.List<String[]> all = new java.util.ArrayList<>(java.util.Arrays.asList(Options.ALL));
+        if (Game.VULKAN) all.add(1, Drivers.option());            // after Graphics
+        for (String[] o : all) {
             Button b = new Button(this);
             b.setAllCaps(false);
             Runnable label = () -> {

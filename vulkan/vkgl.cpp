@@ -33,6 +33,13 @@
 #define VK_NO_PROTOTYPES
 #endif
 #include <vulkan/vulkan.h>
+#ifdef __ANDROID__
+#include <vulkan/vulkan_android.h>
+#endif
+#ifdef WIIKIT_ADRENOTOOLS
+#include <adrenotools/driver.h>
+#include <dlfcn.h>
+#endif
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
 #include <SPIRV/GlslangToSpv.h>
@@ -975,11 +982,28 @@ bool SDLCALL on_event(void*, SDL_Event* e) {
     if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) surface_lost = true;
     return true;
 }
+// A driver of the app's own choosing (Android, libadrenotools): SDL's Vulkan library is the
+// device's, so the window's surface is made here, with the chosen driver's functions.
+bool own_driver = false;
+bool create_surface() {
+#ifdef __ANDROID__
+    if (own_driver) {
+        void* w = SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr);
+        auto make = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(vkGetInstanceProcAddr_(inst, "vkCreateAndroidSurfaceKHR"));
+        VkAndroidSurfaceCreateInfoKHR ci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+        ci.window = static_cast<ANativeWindow*>(w);
+        if (w && make && make(inst, &ci, nullptr, &surface) == VK_SUCCESS) return true;
+        SDL_SetError("the window (%p) or vkCreateAndroidSurfaceKHR (%p)", w, (void*)make);
+        return false;
+    }
+#endif
+    return SDL_Vulkan_CreateSurface(win, inst, nullptr, &surface);
+}
 void new_surface() {
     drop_swapchain();
     if (surface) vkDestroySurfaceKHR(inst, surface, nullptr);
     surface = VK_NULL_HANDLE;
-    if (!SDL_Vulkan_CreateSurface(win, inst, nullptr, &surface)) rt_log("vulkan: no surface: %s", SDL_GetError());
+    if (!create_surface()) rt_log("vulkan: no surface: %s", SDL_GetError());
     else rt_log("vulkan: a new surface for the window");
 }
 
@@ -2012,7 +2036,27 @@ template <class T> bool load_instance(T& f, const char* name) {
 bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std::string& want_gpu) {
     win = window;
     cache_dir = shader_cache;
-    vkGetInstanceProcAddr_ = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+#ifdef WIIKIT_ADRENOTOOLS
+    // the app's driver setting (GameActivity): a folder in the app's own storage holding the
+    // driver's library, and the folder of the app's libraries, where adrenotools' hooks are
+    const char* ddir = std::getenv("WIIKIT_VK_DRIVER_DIR");
+    const char* dname = std::getenv("WIIKIT_VK_DRIVER_NAME");
+    const char* hooks = std::getenv("WIIKIT_VK_HOOK_DIR");
+    if (ddir && *ddir && dname && *dname && hooks && *hooks) {
+        void* lib = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hooks, ddir, dname, nullptr, nullptr);
+        void* gipa = lib ? dlsym(lib, "vkGetInstanceProcAddr") : nullptr;
+        if (gipa) {
+            vkGetInstanceProcAddr_ = reinterpret_cast<PFN_vkGetInstanceProcAddr>(gipa);
+            own_driver = true;
+            rt_log("vulkan: the driver %s from %s", dname, ddir);
+        } else {
+            const char* why = dlerror();
+            rt_log("vulkan: the driver %s from %s does not load (%s): the device's own instead", dname, ddir, why ? why : "no reason given");
+        }
+    }
+#endif
+    if (!vkGetInstanceProcAddr_)
+        vkGetInstanceProcAddr_ = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
     if (!vkGetInstanceProcAddr_) { rt_log("vulkan: no Vulkan library: %s", SDL_GetError()); return false; }
     vkCreateInstance_ = reinterpret_cast<PFN_vkCreateInstance>(vkGetInstanceProcAddr_(VK_NULL_HANDLE, "vkCreateInstance"));
     Uint32 next = 0;
@@ -2034,7 +2078,7 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
     VK_INSTANCE_FUNCS(VK_LOAD)
 #undef VK_LOAD
     if (!ok) { rt_log("vulkan: functions missing"); return false; }
-    if (!SDL_Vulkan_CreateSurface(win, inst, nullptr, &surface)) { rt_log("vulkan: no surface: %s", SDL_GetError()); return false; }
+    if (!create_surface()) { rt_log("vulkan: no surface: %s", SDL_GetError()); return false; }
     if (!pick_device(want_gpu)) { rt_log("vulkan: no graphics card can draw to the window"); return false; }
     vkGetPhysicalDeviceProperties(phys, &props);
     vkGetPhysicalDeviceMemoryProperties(phys, &memprops);

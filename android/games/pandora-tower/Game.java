@@ -4,6 +4,8 @@ package io.github.regirex.typhoon;
 final class Game {
     static final String NAME = "Pandora's Tower";
     static final String DISC_ID = "SX3EXJ";                 // North America
+    /** Offers a choice of Vulkan driver in the settings. */
+    static final boolean VULKAN = true;
     /** Set before the game starts. */
     static final String[] ENV = {};
     /**
