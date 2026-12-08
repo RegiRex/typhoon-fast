@@ -457,9 +457,17 @@ uint32_t next_program_id = 1;
 GLuint prog_bound = 0;
 bool dual_source = false;
 bool clip_by_hand = false;                           // depth clamp, with the near and far planes in the shader
-// WIIKIT_VK_XF_SSBO=1: the XF block (7 KB, new for nearly every draw) as a storage buffer, not a uniform
-// block, in case the driver loads all of a uniform block into the GPU's constants for each draw
-const bool xf_ssbo = std::getenv("WIIKIT_VK_XF_SSBO") != nullptr;
+// The uniform blocks, new for nearly every draw (XF 7 KB, PS and BP 1 KB each), as read-only storage
+// buffers: Adreno loads all of a uniform block into its constants for each draw, which cost the Thor
+// ~0.09 ms a draw with XF as one (40% of the GPU's time went with it as a storage buffer).
+// WIIKIT_VK_BLOCKS=xf (the default): XF only; all: all three; uniform: none.
+const unsigned ssbo_mask = [] {
+    const char* e = std::getenv("WIIKIT_VK_BLOCKS");
+    if (e && !std::strcmp(e, "all")) return 7u;
+    if (e && !std::strcmp(e, "uniform")) return 0u;
+    return 1u;
+}();
+inline bool ssbo(unsigned i) { return ssbo_mask >> i & 1; }
 
 void replace_all(std::string& s, const std::string& from, const std::string& to) {
     for (size_t i = 0; (i = s.find(from, i)) != std::string::npos; i += to.size()) s.replace(i, from.size(), to);
@@ -499,7 +507,10 @@ std::string vk_source(GLenum type, const std::string& src, std::vector<std::stri
         if (line.find("index = 1) out vec4 o_blend") != std::string::npos && !dual_source) continue;
         if (!dual_source) replace_all(line, "layout(location = 0, index = 0)", "layout(location = 0)");
         replace_all(line, "layout(std140, binding", "layout(std140, set = 0, binding");
-        if (xf_ssbo) replace_all(line, "layout(std140, set = 0, binding = 0) uniform XFMem", "layout(std430, set = 0, binding = 0) readonly buffer XFMem");
+        for (unsigned i = 0; i < 3; ++i) {
+            std::string from = "layout(std140, set = 0, binding = " + std::to_string(i) + ") uniform ";
+            if (ssbo(i)) replace_all(line, from, "layout(std140, set = 0, binding = " + std::to_string(i) + ") readonly buffer ");
+        }
         out += line + "\n";
     }
     if (!pc.empty()) {
@@ -2193,13 +2204,13 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
         }
     }
     // a batch that fills its part is submitted early (a 7 KB XF block a draw: some 4 500 draws)
-    uniforms.init(32u << 20, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | (xf_ssbo ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0));
+    uniforms.init(32u << 20, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | (ssbo_mask ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0));
     staging.init(16u << 20, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 
     // set 0: the three uniform blocks (XF, PS, BP), at dynamic offsets in the ring; set 1: eight textures
     VkDescriptorSetLayoutBinding b0[3], b1[8];
     for (uint32_t i = 0; i < 3; ++i)
-        b0[i] = {i, i == 0 && xf_ssbo ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1,
+        b0[i] = {i, ssbo(i) ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1,
                  VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     for (uint32_t i = 0; i < 8; ++i)                     // s0..s7, one binding each
         b1[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
@@ -2217,10 +2228,10 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
     check(vkCreatePipelineLayout(dev, &pli, nullptr, &pipe_layout), "pipeline layout");
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1}};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 3}};
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpi.maxSets = 1;
-    dpi.poolSizeCount = xf_ssbo ? 2 : 1;
+    dpi.poolSizeCount = 2;
     dpi.pPoolSizes = ps;
     check(vkCreateDescriptorPool(dev, &dpi, nullptr, &set0_pool), "descriptor pool");
     VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -2234,7 +2245,7 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
     for (uint32_t i = 0; i < 3; ++i) {
         bis[i] = {uniforms.buf, 0, UBO_RANGE[i]};
         ws[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set0, i, 0, 1,
-                 i == 0 && xf_ssbo ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, &bis[i], nullptr};
+                 ssbo(i) ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, &bis[i], nullptr};
     }
     vkUpdateDescriptorSets(dev, 3, ws, 0, nullptr);
 
@@ -2367,7 +2378,7 @@ void vkgl_swap() {
             }
             rt_log("vkgpu: a frame: %.1f ms busy%s (ms); %.0f draws, %.0f KB of uniform blocks, %.0f pipelines and %.0f texture sets bound%s",
                    all / f / 1e6, line.c_str(), vperf.draws / f, vperf.ubo_bytes / f / 1024, vperf.pipe_binds / f, vperf.set_binds / f,
-                   xf_ssbo ? " (XF as a storage buffer)" : "");
+                   ssbo_mask == 7 ? " (all blocks as storage buffers)" : ssbo_mask ? " (XF as a storage buffer)" : " (uniform blocks)");
         }
         vperf = VkPerf{};
         since = now_ns();
@@ -2376,6 +2387,8 @@ void vkgl_swap() {
 }
 
 const char* vkgl_variant() {
-    if (xf_ssbo) return dual_source ? (clip_by_hand ? "vulkan 2 clamp ssbo" : "vulkan 1 ssbo") : (clip_by_hand ? "vulkan 2 single-source clamp ssbo" : "vulkan 1 single-source ssbo");
-    return dual_source ? (clip_by_hand ? "vulkan 2 clamp" : "vulkan 1") : (clip_by_hand ? "vulkan 2 single-source clamp" : "vulkan 1 single-source");
+    static std::string v;
+    v = dual_source ? (clip_by_hand ? "vulkan 2 clamp" : "vulkan 1") : (clip_by_hand ? "vulkan 2 single-source clamp" : "vulkan 1 single-source");
+    if (ssbo_mask) v += ssbo_mask == 7 ? " ssbo3" : " ssbo";
+    return v.c_str();
 }
