@@ -613,6 +613,14 @@ std::vector<VkSemaphore> swap_ready;                   // per image: drawn, may 
 uint32_t swap_index = UINT32_MAX;                      // the image acquired for this frame
 bool swap_can_read = false;
 bool acquire_wait = false;                             // the next submission waits for the acquire
+// Android with the screen turned: the swapchain takes the panel's own shape and the system's turn
+// (pre-rotation), so the compositor has nothing to turn; turning it there made the pictures queue and
+// come out unevenly on the Thor. Framebuffer 0 is then an image of the window's shape, turned into
+// the swapchain's image as it is shown. rot_mode: 0 none, 1 90, 2 180, 3 270 degrees clockwise.
+bool pre_rotate = false;
+int rot_mode = 0;
+GLuint win_tex = 0;                                    // framebuffer 0's image, when pre_rotate
+constexpr GLuint FB_SWAP = 0xFFFFFF00u;                // internal: the swapchain's own image
 
 std::unordered_map<uint64_t, VkRenderPass> render_passes;   // by colour and depth format
 struct FbKey { VkRenderPass rp; VkImageView c, d; bool operator==(const FbKey& o) const { return rp == o.rp && c == o.c && d == o.d; } };
@@ -693,11 +701,31 @@ Image* tex_image(GLuint name) {
 }
 
 void acquire();
+Image* make_image(int w, int h, int levels, VkFormat fmt);
+void retire(Image* im);
+
+// framebuffer 0's image when pre-rotating: the window's size, made again when that changes
+Image* win_image() {
+    int ww = 0, wh = 0;
+    SDL_GetWindowSizeInPixels(win, &ww, &wh);
+    if (ww <= 0 || wh <= 0) return nullptr;
+    Texture& t = textures[win_tex];
+    if (!t.im || t.im->w != ww || t.im->h != wh || t.im->fmt != swap_fmt) {
+        if (t.im) retire(t.im.release());
+        t.im.reset(make_image(ww, wh, 1, swap_fmt));
+        t.min_filter = t.mag_filter = GL_NEAREST;
+    }
+    return t.im.get();
+}
 
 // the images a framebuffer draws to
 void fb_images(GLuint fb, Image*& c, Image*& d) {
     c = d = nullptr;
-    if (fb == 0) {
+    if (fb == 0 && pre_rotate) {
+        c = win_image();
+        return;
+    }
+    if (fb == 0 || fb == FB_SWAP) {
         acquire();
         c = swap_index < swap_images.size() ? swap_images[swap_index].get() : nullptr;
         return;
@@ -957,7 +985,22 @@ void make_swapchain() {
     bool turned = caps.currentTransform & (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR);
     VkSurfaceTransformFlagBitsKHR pre = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
                                             ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
-    if (ext.width == UINT32_MAX) ext = {(uint32_t)std::max(1, ww), (uint32_t)std::max(1, wh)};
+    const bool want_rot = !std::getenv("WIIKIT_VK_NO_PREROTATE");
+    pre_rotate = false;
+    rot_mode = 0;
+    if (want_rot && ext.width != UINT32_MAX && caps.currentTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR &&
+        (caps.supportedTransforms & caps.currentTransform) &&
+        (caps.currentTransform & (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR |
+                                  VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR))) {
+        pre = caps.currentTransform;                   // currentExtent is the panel's own shape
+        pre_rotate = true;
+        rot_mode = pre == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? 1 : pre == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR ? 2 : 3;
+    } else if (std::getenv("WIIKIT_VK_PREROTATE")) {   // testing: the same path with no turn
+        pre_rotate = true;
+    }
+    if (const char* m = std::getenv("WIIKIT_VK_ROTATE"); m && pre_rotate) rot_mode = std::atoi(m) & 3;
+    if (pre_rotate) {}
+    else if (ext.width == UINT32_MAX) ext = {(uint32_t)std::max(1, ww), (uint32_t)std::max(1, wh)};
     // The system turns the picture (no pre-rotation): the images are the window's own shape, the size
     // video.cpp works in. Android may give currentExtent in the panel's own (portrait) shape.
     else if (turned && pre == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR && ww > 0 && wh > 0) ext = {(uint32_t)ww, (uint32_t)wh};
@@ -1038,7 +1081,8 @@ found:
     }
     static const char* names[] = {"immediate", "mailbox", "fifo", "fifo relaxed"};
     rt_log("vulkan: window %u x %u, %s pictures%s", ext.width, ext.height, mode < 4 ? names[mode] : "other",
-           turned ? " (the screen is turned: the system turns the picture)" : "");
+           pre_rotate ? (rot_mode ? " (the screen is turned: turned here, before showing)" : " (through an image of its own)")
+           : turned ? " (the screen is turned: the system turns the picture)" : "");
 }
 
 void acquire() {
@@ -1048,7 +1092,9 @@ void acquire() {
     SDL_GetWindowSizeInPixels(win, &ww, &wh);
     // a new size: a new swapchain (once for each size: one the surface will not take stays as it is)
     static int tried_w = 0, tried_h = 0;
-    if (!swapchain || (ww > 0 && wh > 0 && ((uint32_t)ww != swap_ext.width || (uint32_t)wh != swap_ext.height) &&
+    uint32_t ew = swap_ext.width, eh = swap_ext.height;
+    if (pre_rotate && rot_mode % 2) std::swap(ew, eh);
+    if (!swapchain || (ww > 0 && wh > 0 && ((uint32_t)ww != ew || (uint32_t)wh != eh) &&
                        (ww != tried_w || wh != tried_h))) {
         tried_w = ww;
         tried_h = wh;
@@ -1819,7 +1865,7 @@ void read_image(Image* im, int x, int y, int w, int h, bool depth, void* out) {
 }
 void APIENTRY v_ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum, void* p) {
     Image *c, *d;
-    if (read_fb == 0 && !swap_can_read) { std::memset(p, 0, (size_t)w * h * 4); return; }
+    if (read_fb == 0 && !pre_rotate && !swap_can_read) { std::memset(p, 0, (size_t)w * h * 4); return; }
     fb_images(read_fb, c, d);
     bool depth = f == GL_DEPTH_COMPONENT;
     Image* im = depth ? d : c;
@@ -1845,6 +1891,33 @@ void APIENTRY v_GetTextureImage(GLuint t, GLint level, GLenum, GLenum, GLsizei, 
 const char* CLEAR_VS = "#version 450 core\nvoid main() {\n    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
                        "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n}\n";
 const char* CLEAR_FS = "#version 450 core\nuniform vec4 u_color;\nout vec4 o;\nvoid main() { o = u_color; }\n";
+// framebuffer 0's image into the swapchain's, turned (u_info: 1 / size, the turn)
+const char* TURN_FS = "#version 450 core\nlayout(binding = 0) uniform sampler2D s0;\nuniform vec4 u_info;\nout vec4 o;\n"
+                      "void main() {\n    vec2 uv = gl_FragCoord.xy * u_info.xy;\n    int m = int(u_info.z + 0.5);\n"
+                      "    vec2 src = m == 1 ? vec2(uv.y, 1.0 - uv.x) : m == 2 ? vec2(1.0 - uv.x, 1.0 - uv.y) : m == 3 ? vec2(1.0 - uv.y, uv.x) : uv;\n"
+                      "    o = texture(s0, src);\n}\n";
+uint32_t internal_turn_prog = 0;
+
+void turn_into_swapchain() {
+    auto t = textures.find(win_tex);
+    if (t == textures.end() || !t->second.im || swap_index == UINT32_MAX) return;
+    State keep = st;
+    GLuint vao = vao_bound, fb = draw_fb, u0 = unit_tex[0], s0 = unit_sampler[0];
+    st.blend = st.logic = st.depth_test = st.cull = st.scissor = false;
+    for (bool& m : st.mask) m = true;
+    st.vp[0] = 0; st.vp[1] = 0; st.vp[2] = (float)swap_ext.width; st.vp[3] = (float)swap_ext.height;
+    draw_fb = FB_SWAP;
+    vao_bound = 0;
+    unit_tex[0] = win_tex;
+    unit_sampler[0] = 0;
+    Program& p = programs[internal_turn_prog];
+    float info[4] = {1.0f / (float)swap_ext.width, 1.0f / (float)swap_ext.height, (float)rot_mode, 0};
+    std::memcpy(p.pc[0], info, 16);
+    if (prepare(internal_turn_prog, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false)) vkCmdDraw(cur().cmd, 3, 1, 0, 0);
+    end_pass();
+    st = keep;
+    draw_fb = fb; vao_bound = vao; unit_tex[0] = u0; unit_sampler[0] = s0;
+}
 
 // ---- the pipeline cache on disk -------------------------------------------------------------------------------------------
 std::string pipe_cache_path() { return cache_dir.empty() ? "" : cache_dir + "/vulkan-pipelines.bin"; }
@@ -2104,6 +2177,18 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
     GLint linked = 0;
     v_GetProgramiv(internal_clear_prog, GL_LINK_STATUS, &linked);
     if (!linked) { rt_log("vulkan: the clearing program does not build: %s", programs[internal_clear_prog].log.c_str()); return false; }
+    {
+        GLuint tfs = v_CreateShader(GL_FRAGMENT_SHADER);
+        const char* c = TURN_FS;
+        v_ShaderSource(tfs, 1, &c, nullptr);
+        v_CompileShader(tfs);
+        internal_turn_prog = v_CreateProgram();
+        v_AttachShader(internal_turn_prog, vs);
+        v_AttachShader(internal_turn_prog, tfs);
+        v_GetProgramiv(internal_turn_prog, GL_LINK_STATUS, &linked);
+        if (!linked) { rt_log("vulkan: the turning program does not build: %s", programs[internal_turn_prog].log.c_str()); return false; }
+        win_tex = next_name++;
+    }
     // the renderer's OpenGL pointers
     glGetError = v_GetError; glGetString = v_GetString; glEnable = v_Enable; glDisable = v_Disable;
     glViewport = v_Viewport; glViewportIndexedf = v_ViewportIndexedf; glScissor = v_Scissor; glClear = v_Clear;
@@ -2140,6 +2225,7 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
 // The picture is done: shown.
 void vkgl_swap() {
     acquire();
+    if (pre_rotate) turn_into_swapchain();
     submit(true);
     save_pipeline_cache(false);
 }
