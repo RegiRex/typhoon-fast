@@ -430,6 +430,7 @@ std::unordered_map<GLuint, Program> programs;
 uint32_t next_program_id = 1;
 GLuint prog_bound = 0;
 bool dual_source = false;
+bool clip_by_hand = false;                           // depth clamp, with the near and far planes in the shader
 
 void replace_all(std::string& s, const std::string& from, const std::string& to) {
     for (size_t i = 0; (i = s.find(from, i)) != std::string::npos; i += to.size()) s.replace(i, from.size(), to);
@@ -477,6 +478,12 @@ std::string vk_source(GLenum type, const std::string& src, std::vector<std::stri
     }
     replace_all(out, "gl_VertexID", "gl_VertexIndex");
     if (type == GL_VERTEX_SHADER) replace_all(out, "gl_Position = clip;", "gl_Position = clip; gl_PointSize = 1.0;");
+    // 2D draws put their depth exactly on the near plane (clip z 0). Adreno's rounding lands some just
+    // outside, and Vulkan clips them away: the UI, logos and movies vanish. Depth is clamped instead, and
+    // the planes are kept here with a little room (1e-5 of w), so what is really past them still goes.
+    if (type == GL_VERTEX_SHADER && clip_by_hand)
+        replace_all(out, "gl_Position = clip;", "gl_Position = clip; gl_ClipDistance[0] = clip.z + 1e-5 * abs(clip.w); "
+                                                "gl_ClipDistance[1] = clip.w - clip.z + 1e-5 * abs(clip.w);");
     auto swap = [&](const char* from, const char* to) {
         size_t i = out.find(from);
         if (i != std::string::npos) out.replace(i, std::strlen(from), to);
@@ -1942,8 +1949,10 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
     feats.dualSrcBlend = has.dualSrcBlend && !std::getenv("WIIKIT_VK_NO_DUAL");
     feats.logicOp = has.logicOp && !std::getenv("WIIKIT_VK_NO_LOGIC");
     feats.samplerAnisotropy = has.samplerAnisotropy;
-    // WIIKIT_VK_DEPTH_CLAMP=1: depths past the near and far planes kept, not clipped (to compare)
-    feats.depthClamp = has.depthClamp && std::getenv("WIIKIT_VK_DEPTH_CLAMP");
+    // WIIKIT_VK_NO_DEPTH_CLAMP=1: depth past the planes clipped by Vulkan itself, as before (to compare)
+    feats.depthClamp = has.depthClamp && has.shaderClipDistance && !std::getenv("WIIKIT_VK_NO_DEPTH_CLAMP");
+    feats.shaderClipDistance = feats.depthClamp;
+    clip_by_hand = feats.depthClamp;
     dual_source = feats.dualSrcBlend;
     VkFormatProperties fp;
     vkGetPhysicalDeviceFormatProperties(phys, VK_FORMAT_D32_SFLOAT, &fp);
@@ -1976,7 +1985,7 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
     renderer_name = std::string(props.deviceName) + " (Vulkan)";
     version_name = ver;
     rt_log("vulkan: %s; dual-source blending %s, logic ops %s%s", props.deviceName, dual_source ? "yes" : "no", feats.logicOp ? "yes" : "no (blends)",
-           feats.depthClamp ? ", depth clamp" : "");
+           feats.depthClamp ? ", depth clamped (planes in the shader)" : ", no depth clamp");
 
     for (Batch& b : batches) {
         VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -2135,4 +2144,6 @@ void vkgl_swap() {
     save_pipeline_cache(false);
 }
 
-const char* vkgl_variant() { return dual_source ? "vulkan 1" : "vulkan 1 single-source"; }
+const char* vkgl_variant() {
+    return dual_source ? (clip_by_hand ? "vulkan 2 clamp" : "vulkan 1") : (clip_by_hand ? "vulkan 2 single-source clamp" : "vulkan 1 single-source");
+}
