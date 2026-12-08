@@ -96,7 +96,8 @@ namespace {
     X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdPushConstants) X(vkCmdPipelineBarrier)            \
     X(vkCmdCopyBuffer) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage) X(vkCmdClearAttachments)  \
     X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR)                     \
-    X(vkAcquireNextImageKHR) X(vkQueuePresentKHR)
+    X(vkAcquireNextImageKHR) X(vkQueuePresentKHR)                                                   \
+    X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults)
 
 #define VK_DECLARE(n) PFN_##n n = nullptr;
 VK_INSTANCE_FUNCS(VK_DECLARE)
@@ -191,6 +192,9 @@ struct Batch {
     std::vector<std::function<void()>> trash;                    // freed once the GPU is done with the batch
     uint64_t serial = 0;
     bool submitted = false, uploads = false;
+    VkQueryPool stamps = VK_NULL_HANDLE;                         // WIIKIT_PERF: the GPU's time, by kind of work
+    uint32_t nstamps = 0;
+    uint8_t stamp_kind[256];
 } batches[NB];
 uint64_t serial = 1;                                             // the batch being recorded
 uint64_t done_serial = 0;                                        // every batch up to this one is finished
@@ -200,7 +204,13 @@ void submit(bool present = false);
 void wait_serial(uint64_t s);
 // WIIKIT_PERF: where the renderer's time goes, once a second (counts, and ns spent waiting)
 struct VkPerf { uint64_t passes = 0, submits = 0, ring_full = 0, reads = 0, fence_waits = 0, fence_ns = 0, sync_waits = 0, sync_ns = 0,
-                         acquire_ns = 0, present_ns = 0, barriers = 0, frames = 0; } vperf;
+                         acquire_ns = 0, present_ns = 0, barriers = 0, frames = 0;
+               // the GPU's time (timestamps): 0 the batch's start, 1 passes with depth (the EFB), 2 the window or
+               // screen, 3 other passes (EFB copies to textures), 4 blits, 5 read-backs, 6 the rest
+               double gpu_ns[7] = {}; } vperf;
+bool gpu_stamps = false;
+enum { ST_START, ST_EFB, ST_SCREEN, ST_PASS, ST_BLIT, ST_READ, ST_REST };
+const char* const stamp_names[7] = {"", "EFB passes", "window and screen", "copies to textures", "blits", "read-backs", "the rest"};
 inline uint64_t now_ns() { return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 // A buffer mapped once, in three parts: one for each batch. A batch that fills its part is submitted.
@@ -752,11 +762,19 @@ void fb_images(GLuint fb, Image*& c, Image*& d) {
     d = tex_image(it->second.depth);
 }
 
+int pass_kind = ST_PASS;
+void stamp(int kind) {
+    Batch& b = cur();
+    if (!gpu_stamps || !b.stamps || b.nstamps >= 256) return;
+    vkCmdWriteTimestamp(b.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, b.stamps, b.nstamps);
+    b.stamp_kind[b.nstamps++] = (uint8_t)kind;
+}
 void end_pass() {
     if (!in_pass) return;
     vkCmdEndRenderPass(cur().cmd);
     in_pass = false;
     pass_fb = UINT32_MAX;
+    stamp(pass_kind);
 }
 
 bool begin_pass(GLuint fb) {
@@ -791,6 +809,7 @@ bool begin_pass(GLuint fb) {
     bi.framebuffer = f;
     bi.renderArea = {{0, 0}, {(uint32_t)c->w, (uint32_t)c->h}};
     vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
+    pass_kind = d ? ST_EFB : (fb == 0 || fb == FB_SWAP) ? ST_SCREEN : ST_PASS;
     ++vperf.passes;
     in_pass = true;
     pass_fb = fb;
@@ -1164,7 +1183,14 @@ void begin_batch() {
         vperf.fence_ns += now_ns() - t;
         done_serial = std::max(done_serial, b.serial);
         b.submitted = false;
+        if (b.nstamps > 1) {
+            uint64_t ts[256];
+            if (vkGetQueryPoolResults(dev, b.stamps, 0, b.nstamps, sizeof ts, ts, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+                for (uint32_t i = 1; i < b.nstamps; ++i)
+                    if (ts[i] >= ts[i - 1]) vperf.gpu_ns[b.stamp_kind[i]] += (double)(ts[i] - ts[i - 1]) * props.limits.timestampPeriod;
+        }
     }
+    b.nstamps = 0;
     for (auto& f : b.trash) f();
     b.trash.clear();
     vkResetFences(dev, 1, &b.fence);
@@ -1177,6 +1203,10 @@ void begin_batch() {
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(b.up, &bi);
     vkBeginCommandBuffer(b.cmd, &bi);
+    if (gpu_stamps && b.stamps) {
+        vkCmdResetQueryPool(b.cmd, b.stamps, 0, 256);
+        stamp(ST_START);
+    }
     bound_pipe = VK_NULL_HANDLE;
     bound_set1 = VK_NULL_HANDLE;
     set0_bound = false;
@@ -1201,6 +1231,7 @@ void submit(bool present) {
     }
     bool show = present && swap_index != UINT32_MAX;
     if (show) barrier(b.cmd, swap_images[swap_index].get(), VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    stamp(ST_REST);
     vkEndCommandBuffer(b.up);
     vkEndCommandBuffer(b.cmd);
     VkCommandBuffer cbs[2] = {b.up, b.cmd};
@@ -1879,6 +1910,7 @@ void APIENTRY v_BlitNamedFramebuffer(GLuint from, GLuint to, GLint sx0, GLint sy
         b.dstOffsets[0].x == b.dstOffsets[1].x || b.dstOffsets[0].y == b.dstOffsets[1].y) return;
     vkCmdBlitImage(cb, s->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
                    filter == GL_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    stamp(ST_BLIT);
 }
 
 // reading back: everything so far drawn, then copied out
@@ -1898,6 +1930,7 @@ void read_image(Image* im, int x, int y, int w, int h, bool depth, void* out) {
     vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &c);
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    stamp(ST_READ);
     uint64_t s = serial;
     ++vperf.reads;
     submit();
@@ -2126,6 +2159,8 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
     rt_log("vulkan: %s; dual-source blending %s, logic ops %s%s", props.deviceName, dual_source ? "yes" : "no", feats.logicOp ? "yes" : "no (blends)",
            feats.depthClamp ? ", depth clamped (planes in the shader)" : ", no depth clamp");
 
+    gpu_stamps = std::getenv("WIIKIT_PERF") && !std::getenv("WIIKIT_VK_NO_STAMPS") && props.limits.timestampComputeAndGraphics &&
+                 props.limits.timestampPeriod > 0;
     for (Batch& b : batches) {
         VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
@@ -2143,6 +2178,12 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
         check(vkCreateFence(dev, &fi, nullptr, &b.fence), "vkCreateFence");
         VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         check(vkCreateSemaphore(dev, &si, nullptr, &b.acquired), "vkCreateSemaphore");
+        if (gpu_stamps) {
+            VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qi.queryCount = 256;
+            if (vkCreateQueryPool(dev, &qi, nullptr, &b.stamps) != VK_SUCCESS) b.stamps = VK_NULL_HANDLE;
+        }
     }
     // a batch that fills its part is submitted early (a 7 KB XF block a draw: some 4 500 draws)
     uniforms.init(32u << 20, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
@@ -2290,6 +2331,10 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
 
 // The picture is done: shown.
 void vkgl_swap() {
+    // the frame's drawing goes to the GPU first: it need not wait for the screen to hand back a picture,
+    // only the turn into that picture does (WIIKIT_VK_ONE_SUBMIT=1: one submission, all of it waiting)
+    static const bool one = std::getenv("WIIKIT_VK_ONE_SUBMIT") != nullptr;
+    if (pre_rotate && !one && swap_index == UINT32_MAX) submit();
     acquire();
     if (pre_rotate) turn_into_swapchain();
     submit(true);
@@ -2302,6 +2347,17 @@ void vkgl_swap() {
                "batch fences %.1f ms, acquire %.1f ms, present %.1f ms, %.0f barriers",
                vperf.passes / f, vperf.submits / f, vperf.ring_full / f, vperf.reads / f, vperf.sync_waits / f, vperf.sync_ns / f / 1e6,
                vperf.fence_ns / f / 1e6, vperf.acquire_ns / f / 1e6, vperf.present_ns / f / 1e6, vperf.barriers / f);
+        if (gpu_stamps) {
+            double all = 0;
+            for (int k = 1; k < 7; ++k) all += vperf.gpu_ns[k];
+            std::string line;
+            char part[64];
+            for (int k = 1; k < 7; ++k) {
+                std::snprintf(part, sizeof part, ", %s %.1f", stamp_names[k], vperf.gpu_ns[k] / f / 1e6);
+                line += part;
+            }
+            rt_log("vkgpu: a frame: %.1f ms busy%s (ms)", all / f / 1e6, line.c_str());
+        }
         vperf = VkPerf{};
         since = now_ns();
     }
