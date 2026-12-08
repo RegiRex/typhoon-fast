@@ -204,7 +204,7 @@ void submit(bool present = false);
 void wait_serial(uint64_t s);
 // WIIKIT_PERF: where the renderer's time goes, once a second (counts, and ns spent waiting)
 struct VkPerf { uint64_t passes = 0, submits = 0, ring_full = 0, reads = 0, fence_waits = 0, fence_ns = 0, sync_waits = 0, sync_ns = 0,
-                         acquire_ns = 0, present_ns = 0, barriers = 0, frames = 0;
+                         acquire_ns = 0, present_ns = 0, barriers = 0, frames = 0, draws = 0, ubo_bytes = 0, pipe_binds = 0, set_binds = 0;
                // the GPU's time (timestamps): 0 the batch's start, 1 passes with depth (the EFB), 2 the window or
                // screen, 3 other passes (EFB copies to textures), 4 blits, 5 read-backs, 6 the rest
                double gpu_ns[7] = {}; } vperf;
@@ -457,6 +457,9 @@ uint32_t next_program_id = 1;
 GLuint prog_bound = 0;
 bool dual_source = false;
 bool clip_by_hand = false;                           // depth clamp, with the near and far planes in the shader
+// WIIKIT_VK_XF_SSBO=1: the XF block (7 KB, new for nearly every draw) as a storage buffer, not a uniform
+// block, in case the driver loads all of a uniform block into the GPU's constants for each draw
+const bool xf_ssbo = std::getenv("WIIKIT_VK_XF_SSBO") != nullptr;
 
 void replace_all(std::string& s, const std::string& from, const std::string& to) {
     for (size_t i = 0; (i = s.find(from, i)) != std::string::npos; i += to.size()) s.replace(i, from.size(), to);
@@ -496,6 +499,7 @@ std::string vk_source(GLenum type, const std::string& src, std::vector<std::stri
         if (line.find("index = 1) out vec4 o_blend") != std::string::npos && !dual_source) continue;
         if (!dual_source) replace_all(line, "layout(location = 0, index = 0)", "layout(location = 0)");
         replace_all(line, "layout(std140, binding", "layout(std140, set = 0, binding");
+        if (xf_ssbo) replace_all(line, "layout(std140, set = 0, binding = 0) uniform XFMem", "layout(std430, set = 0, binding = 0) readonly buffer XFMem");
         out += line + "\n";
     }
     if (!pc.empty()) {
@@ -1389,7 +1393,8 @@ bool prepare(GLuint prog_name, VkPrimitiveTopology topo, bool indexed) {
     if (auto it = pipelines.find(k); it != pipelines.end()) pipe = it->second;
     else pipelines.emplace(k, pipe = make_pipeline(k, p));
     if (!pipe) return false;
-    if (pipe != bound_pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound_pipe = pipe; }
+    if (pipe != bound_pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound_pipe = pipe; ++vperf.pipe_binds; }
+    ++vperf.draws;
 
     // the uniform blocks: those that changed, to the ring
     if (ubo_sent_serial != serial) { ubo_sent_serial = serial; std::memset(ubo_sent, 0, sizeof ubo_sent); }
@@ -1404,7 +1409,8 @@ bool prepare(GLuint prog_name, VkPrimitiveTopology topo, bool indexed) {
         if (ubo_sent[i] == bb.version) continue;
         ubo_sent[i] = bb.version;
         size_t n = bb.size == XF_SIZE ? XF_PACKED : bb.size;
-        size_t at = uniforms.take(n, (size_t)props.limits.minUniformBufferOffsetAlignment);
+        size_t at = uniforms.take(n, (size_t)std::max(props.limits.minUniformBufferOffsetAlignment, props.limits.minStorageBufferOffsetAlignment));
+        vperf.ubo_bytes += n;
         if (ubo_sent_serial != serial) return prepare(prog_name, topo, indexed);   // the ring filled: a new batch, all again
         if (bb.size == XF_SIZE) {
             std::memcpy(uniforms.p + at, bb.data.data(), XF_LOW);
@@ -1423,6 +1429,7 @@ bool prepare(GLuint prog_name, VkPrimitiveTopology topo, bool indexed) {
     VkDescriptorSet s1 = sampler_set(info);
     if (s1 != bound_set1) {
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 1, 1, &s1, 0, nullptr);
+        ++vperf.set_binds;
         bound_set1 = s1;
     }
     if (!p.uniforms.empty()) vkCmdPushConstants(cb, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
@@ -2186,13 +2193,14 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
         }
     }
     // a batch that fills its part is submitted early (a 7 KB XF block a draw: some 4 500 draws)
-    uniforms.init(32u << 20, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    uniforms.init(32u << 20, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | (xf_ssbo ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0));
     staging.init(16u << 20, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 
     // set 0: the three uniform blocks (XF, PS, BP), at dynamic offsets in the ring; set 1: eight textures
     VkDescriptorSetLayoutBinding b0[3], b1[8];
     for (uint32_t i = 0; i < 3; ++i)
-        b0[i] = {i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        b0[i] = {i, i == 0 && xf_ssbo ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1,
+                 VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     for (uint32_t i = 0; i < 8; ++i)                     // s0..s7, one binding each
         b1[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -2209,11 +2217,11 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
     check(vkCreatePipelineLayout(dev, &pli, nullptr, &pipe_layout), "pipeline layout");
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 3};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1}};
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpi.maxSets = 1;
-    dpi.poolSizeCount = 1;
-    dpi.pPoolSizes = &ps;
+    dpi.poolSizeCount = xf_ssbo ? 2 : 1;
+    dpi.pPoolSizes = ps;
     check(vkCreateDescriptorPool(dev, &dpi, nullptr, &set0_pool), "descriptor pool");
     VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     dai.descriptorPool = set0_pool;
@@ -2225,7 +2233,8 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
     VkWriteDescriptorSet ws[3];
     for (uint32_t i = 0; i < 3; ++i) {
         bis[i] = {uniforms.buf, 0, UBO_RANGE[i]};
-        ws[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set0, i, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, &bis[i], nullptr};
+        ws[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set0, i, 0, 1,
+                 i == 0 && xf_ssbo ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, &bis[i], nullptr};
     }
     vkUpdateDescriptorSets(dev, 3, ws, 0, nullptr);
 
@@ -2356,7 +2365,9 @@ void vkgl_swap() {
                 std::snprintf(part, sizeof part, ", %s %.1f", stamp_names[k], vperf.gpu_ns[k] / f / 1e6);
                 line += part;
             }
-            rt_log("vkgpu: a frame: %.1f ms busy%s (ms)", all / f / 1e6, line.c_str());
+            rt_log("vkgpu: a frame: %.1f ms busy%s (ms); %.0f draws, %.0f KB of uniform blocks, %.0f pipelines and %.0f texture sets bound%s",
+                   all / f / 1e6, line.c_str(), vperf.draws / f, vperf.ubo_bytes / f / 1024, vperf.pipe_binds / f, vperf.set_binds / f,
+                   xf_ssbo ? " (XF as a storage buffer)" : "");
         }
         vperf = VkPerf{};
         since = now_ns();
@@ -2365,5 +2376,6 @@ void vkgl_swap() {
 }
 
 const char* vkgl_variant() {
+    if (xf_ssbo) return dual_source ? (clip_by_hand ? "vulkan 2 clamp ssbo" : "vulkan 1 ssbo") : (clip_by_hand ? "vulkan 2 single-source clamp ssbo" : "vulkan 1 single-source ssbo");
     return dual_source ? (clip_by_hand ? "vulkan 2 clamp" : "vulkan 1") : (clip_by_hand ? "vulkan 2 single-source clamp" : "vulkan 1 single-source");
 }
