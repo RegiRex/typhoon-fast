@@ -837,6 +837,7 @@ VkPipeline make_pipeline(const PipeKey& k, const Program& p) {
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vp.viewportCount = vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.depthClampEnable = feats.depthClamp;
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = !k.cull ? VK_CULL_MODE_NONE : k.cull == 1 ? VK_CULL_MODE_BACK_BIT : k.cull == 2 ? VK_CULL_MODE_FRONT_BIT
                                                                                                    : VK_CULL_MODE_FRONT_AND_BACK;
@@ -1941,6 +1942,8 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
     feats.dualSrcBlend = has.dualSrcBlend && !std::getenv("WIIKIT_VK_NO_DUAL");
     feats.logicOp = has.logicOp && !std::getenv("WIIKIT_VK_NO_LOGIC");
     feats.samplerAnisotropy = has.samplerAnisotropy;
+    // WIIKIT_VK_DEPTH_CLAMP=1: depths past the near and far planes kept, not clipped (to compare)
+    feats.depthClamp = has.depthClamp && std::getenv("WIIKIT_VK_DEPTH_CLAMP");
     dual_source = feats.dualSrcBlend;
     VkFormatProperties fp;
     vkGetPhysicalDeviceFormatProperties(phys, VK_FORMAT_D32_SFLOAT, &fp);
@@ -1972,7 +1975,8 @@ bool vkgl_install(SDL_Window* window, const std::string& shader_cache, const std
                   VK_VERSION_PATCH(props.apiVersion), props.driverVersion);
     renderer_name = std::string(props.deviceName) + " (Vulkan)";
     version_name = ver;
-    rt_log("vulkan: %s; dual-source blending %s, logic ops %s", props.deviceName, dual_source ? "yes" : "no", feats.logicOp ? "yes" : "no (blends)");
+    rt_log("vulkan: %s; dual-source blending %s, logic ops %s%s", props.deviceName, dual_source ? "yes" : "no", feats.logicOp ? "yes" : "no (blends)",
+           feats.depthClamp ? ", depth clamp" : "");
 
     for (Batch& b : batches) {
         VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};

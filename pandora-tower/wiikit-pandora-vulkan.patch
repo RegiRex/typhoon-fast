@@ -187,10 +187,25 @@ index 45a1192..90ff2c1 100644
  enum { INPUT_MODE_AUTO, INPUT_MODE_PAD, INPUT_MODE_KEYBOARD };
  void video_configure(const VideoOptions& o);
 diff --git a/runtime/wiiboot.cpp b/runtime/wiiboot.cpp
-index 9f216bf..1275195 100644
+index 9f216bf..79d40ba 100644
 --- a/runtime/wiiboot.cpp
 +++ b/runtime/wiiboot.cpp
-@@ -131,6 +131,7 @@ int main(int argc, char** argv) {
+@@ -65,7 +65,14 @@ static MenuAdd m_pixels({"pixels", "Screen pixels", "For a screen the desktop en
+                          {{"full", "Every pixel (sharpest)"}, {"middle", "Three quarters (sharp, more frames)"}, {"desktop", "The desktop's size (softest, most frames)"}}, "full"});
+ static MenuAdd m_prepare({"prepare", "Prepare all shaders", "A longer start, fewer pauses while playing.", {{"off", "Off"}, {"on", "On"}}, "off"});
+ 
++#if !defined(_WIN32)
++#include <unistd.h>
++#endif
+ int main(int argc, char** argv) {
++#if !defined(_WIN32)
++    // debugging dumps (WIIKIT_EFBDUMP, WIIKIT_DRAWLOG) go to the folder the program runs in: on Android, "/"
++    if (const char* d = std::getenv("WIIKIT_CWD")) if (chdir(d) != 0) std::fprintf(stderr, "wiiboot: WIIKIT_CWD %s: cannot go there\n", d);
++#endif
+     if (argc == 3 && !std::strcmp(argv[1], "--link-worker")) return video_link_worker(argv[2]);
+     if (argc < 2) {
+         std::fprintf(stderr, "usage: wiiboot EXTRACT_DIR [--nand DIR] [--fonts DIR] [--symbols symbols.tsv] "
+@@ -131,6 +138,7 @@ int main(int argc, char** argv) {
          else if (!std::strcmp(argv[i], "--keys") && i + 1 < argc) vo.keys = argv[++i];
          else if (!std::strcmp(argv[i], "--prepare-shaders")) vo.prepare_shaders = true;
          else if (!std::strcmp(argv[i], "--smooth")) vo.smooth = true;
