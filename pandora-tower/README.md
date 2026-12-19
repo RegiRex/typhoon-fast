@@ -46,13 +46,16 @@ the areas: a frame replayed as it was gives the same picture back. Particles, fa
 and things that just appeared are not put in between.
 `WIIKIT_SMOOTH_CHECK=N` does the check every N frames.
 
-**The shader tour** finds them with no one playing. The game's own script commands
+**The shader tour** finds them with no one playing (the runner is `tour/`, which any game can use; this
+game's plug-in is `PandoraTour` in `pandora.cpp`). The game's own script commands
 load each of its 25 areas and put the hero at points all over them. `tour_points.py`
 makes the stops from the disc (its output is game data: do not commit it). Then set
 `PANDORA_TOUR=50 PANDORA_TOUR_STOPS=FILE` on a copy of the saves. A line `event N` starts a scene or a
 boss fight, and `scan` logs which numbers the area has. Use a fresh game for
 every 8 stops or so: on long tours the hero gets stuck on the travel map. New shaders
-are written to `shaderlist.txt` next to the folder the game runs in.
+are written to `shaderlist.txt` next to the folder the game runs in, and `tour-report.tsv` beside it
+says how many each stop found. While the tour runs, B and A are pressed every 2 s (out of the travel map, past messages). It runs with no window and
+no sound (`PANDORA_TOUR_WINDOW=1` shows it).
 
 - `names.tsv`: where Nintendo's library functions are in this executable (names
   and addresses only). Made by `kin_names.py`, which matched them against The
