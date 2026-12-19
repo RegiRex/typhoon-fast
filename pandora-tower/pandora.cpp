@@ -3,12 +3,15 @@
 #include "rt.h"
 #include "video.h"
 #include "ppc.h"
+#include "tour.h"
+#include "wii/guest_call.h"
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -29,6 +32,7 @@ void frame_rate() {
 // PANDORA_WALK=SECONDS: from then on the hero runs in a slowly turning circle,
 // swinging now and then: the same moving test every time, with no one playing.
 void tour();
+tour::Runner* tour_runner = nullptr;   // the shader tour, while PANDORA_TOUR is set
 // Speed tests. PANDORA_WHERE=1 logs the hero's place twice a second. PANDORA_WATCH=OFFSET,SIZE,FILE
 // (hex, in the hero's object; with ,abs an address; with ,body in his scene node) lists the code that writes there, from when the walk starts.
 void where() {
@@ -175,6 +179,11 @@ void controls(int chan, ClassicState& s) {
     if (rates) rt_rates(rates, 46, 16);
     game_speed();
     frame_rate();                                      // the game reads its controller once an update
+    if (tour_runner && tour_runner->active()) {        // out of the travel map (B), past a message (A)
+        double u = std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 2.0);
+        if (u > 0.9 && u < 1.0) s.buttons |= 0x0040;
+        if (u > 1.7 && u < 1.8) s.buttons |= 0x0010;
+    }
     static const char* walk = std::getenv("PANDORA_WALK");
     if (!walk) return;
     static const double from = std::atof(walk);
@@ -185,100 +194,64 @@ void controls(int chan, ClassicState& s) {
     s.ly = (float)std::cos(t * 0.7);
     s.rx = (float)std::sin(t * 0.2) * 0.7f;
     if (std::fmod(t, 5.0) > 4.7) s.buttons |= 0x0020;  // Y
-    if (std::getenv("PANDORA_TOUR")) {                 // out of the travel map (B), past a message (A)
-        double u = std::fmod(t, 2.0);
-        if (u > 0.9 && u < 1.0) s.buttons |= 0x0040;
-        if (u > 1.7 && u < 1.8) s.buttons |= 0x0010;
-    }
 }
-// The shader tour, to meet the game's shaders with no one playing. From PANDORA_TOUR
+// The shader tour, to meet the game's shaders with no one playing (tour/ in typhoon-fast:
+// the runner every game can use; this is Pandora's Tower's side of it). From PANDORA_TOUR
 // seconds on, the hero goes through the stops in PANDORA_TOUR_STOPS (tour_points.py):
 // "area" loads one of the game's 25 areas, "area x y z" puts him there, "event N"
 // starts one of the area's scenes and "scan" logs which numbers N it has. The first two are
 // commands of the game's own scripts, whose values are a type (1 whole, 2 real) and a word.
+// What each stop added goes to PANDORA_TOUR_REPORT (default ../tour-report.tsv).
 // Run it on a copy of the saves.
+constexpr uint32_t AREA_MANAGER = 0x807F79C0u - 0x68CC, SCRIPT_MANAGER = 0x807F79C0u - 0x684C;
+constexpr uint32_t FIELD_CHANGE = 0x800B592Cu, CHARA_SET_START_POS_ROT = 0x800B32FCu, CHARA_SET_HP = 0x800B473Cu,
+                   SCRIPT_EVENT = 0x800AB7D0u;   // the scripts manager's "event N": nonzero if the area has it
 void script(uint32_t command, std::initializer_list<std::pair<int, uint32_t>> values) {
-    PPCContext c = *wpad_context_get();
-    uint32_t back = c.r[1];
-    c.r[1] = (c.r[1] - 0x200) & ~15u;
-    st32(c.r[1], back);
-    uint32_t v = c.r[1] + 0x100;
-    c.r[3] = v;
-    c.r[4] = v + 8;
+    tour::wii::GuestCall c(*wpad_context_get());
+    uint32_t v = c.scratch(8 * (uint32_t)values.size());
+    c.arg(v).arg(v + 8);
     for (auto [type, word] : values) { st32(v, (uint32_t)type << 24 | 0x0400); st32(v + 4, word); v += 8; }
-    ppc_call_indirect(c, command);
+    c.call(command);
 }
+uint32_t word_of(float f) { uint32_t w; std::memcpy(&w, &f, 4); return w; }
+struct PandoraTour : tour::Game {
+    bool ready() override { return wpad_context_get() && ld32(AREA_MANAGER); }
+    int current_area() override { return (int)ld32(ld32(AREA_MANAGER) + 0x230); }
+    void load_area(int area) override { script(FIELD_CHANGE, {{1, (uint32_t)area}, {1, 0}}); }
+    bool place(const float p[3], float yaw, bool has_yaw) override {   // half a metre up, so he lands
+        script(CHARA_SET_START_POS_ROT, {{2, word_of(p[0])}, {2, word_of(p[1] + 0.5f)}, {2, word_of(p[2])}, {2, word_of(has_yaw ? yaw : 0)}});
+        return true;
+    }
+    void keep_alive() override { script(CHARA_SET_HP, {{2, word_of(1000)}}); }   // he must not die
+    bool event(int id) {
+        tour::wii::GuestCall c(*wpad_context_get(), 0);
+        return c.arg(ld32(SCRIPT_MANAGER)).arg((uint32_t)id).arg(0).arg(0).arg(0).call(SCRIPT_EVENT) != 0;
+    }
+    bool start_event(int id) override { return event(id); }
+    bool has_event(int id) override { return event(id); }   // the same call: as the first tour did
+};
 void tour() {
     static const char* from = std::getenv("PANDORA_TOUR");
     static const char* path = std::getenv("PANDORA_TOUR_STOPS");
     if (!from || !path || !wpad_context_get()) return;
-    struct Stop { int area, n; float p[3]; int event; };
-    static std::vector<Stop> stops;
-    static size_t at = 0;
-    static const auto t0 = std::chrono::steady_clock::now();
-    static double next = std::atof(from);
-    if (stops.empty()) {
-        char line[128];
-        FILE* f = std::fopen(path, "r");
-        while (f && std::fgets(line, sizeof line, f)) {
-            Stop s{};
-            s.n = std::sscanf(line, "%d %f %f %f", &s.area, &s.p[0], &s.p[1], &s.p[2]);
-            if (std::sscanf(line, "event %d", &s.event) == 1) s.n = 9;
-            if (!std::strncmp(line, "scan", 4)) { s.event = -1; s.n = 9; }
-            if (s.n == 1 || s.n == 4 || s.n == 9) stops.push_back(s);
-        }
-        if (f) std::fclose(f);
+    static PandoraTour game;
+    if (!tour_runner) {
+        std::vector<tour::Stop> stops;
+        std::string err;
+        tour::parse_stops(path, stops, &err);
+        if (!err.empty()) rt_log("%s", err.c_str());
         if (stops.empty()) { from = nullptr; return; }
+        tour::Options o;
+        o.start_after = std::atof(from);
+        const char* list = std::getenv("PANDORA_TOUR_LIST");      // the list this machine's runs add to
+        const std::string list_path = list ? list : "../shaderlist.txt";
+        o.shader_count = [list_path] { return tour::count_file_lines(list_path); };
+        const char* report = std::getenv("PANDORA_TOUR_REPORT");
+        o.report_path = report ? report : "../tour-report.tsv";
+        o.log = [](const std::string& s) { rt_log("%s", s.c_str()); };
+        tour_runner = new tour::Runner(game, std::move(stops), o);
     }
-    double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    uint32_t mgr = ld32(0x807F79C0u - 0x68CC);                       // the area manager
-    static double cure = 0;
-    if (t > std::atof(from) && t > cure && mgr) {                      // he must not die: CharaSetHp
-        cure = t + 0.5;
-        script(0x800B473Cu, {{2, 0x447A0000u}});
-    }
-    if (t < next || at == stops.size() || !mgr) return;
-    int here = (int)ld32(mgr + 0x230);
-    static int again = 0;
-    if (stops[at].n == 4 && here != stops[at].area && again++ < 3) {   // he left the area: back
-        rt_log("tour: back to area %d (from %d)", stops[at].area, here);
-        script(0x800B592Cu, {{1, (uint32_t)stops[at].area}, {1, 0}});
-        next = t + 18;
-        return;
-    }
-    again = 0;
-    const Stop& s = stops[at++];
-    if (s.n == 9) {
-        static int id = 0;
-        int last = s.event < 0 ? 32768 : s.event + 1;
-        if (s.event >= 0) { id = s.event; rt_log("tour: %zu of %zu, event %d in area %d", at, stops.size(), id, here); }
-        PPCContext base = *wpad_context_get();
-        uint32_t back = base.r[1];
-        base.r[1] = (base.r[1] - 0x400) & ~15u;
-        st32(base.r[1], back);
-        for (int k = 0; k < 400 && id < last; ++k, ++id) {               // a few at a time: a scan takes a second
-            PPCContext c = base;
-            c.r[3] = ld32(0x807F79C0u - 0x684C);                       // the scripts' manager
-            c.r[4] = (uint32_t)id;
-            c.r[5] = c.r[6] = c.r[7] = 0;
-            ppc_call_indirect(c, 0x800AB7D0u);
-            if (c.r[3]) rt_log("tour: area %d answers event %d", here, id);
-        }
-        if (id < last) { --at; return; }
-        id = 0;
-        next = t + (s.event < 0 ? 3 : 25);
-    } else if (s.n == 1) {
-        rt_log("tour: %zu of %zu, area %d (from %d)", at, stops.size(), s.area, here);
-        script(0x800B592Cu, {{1, (uint32_t)s.area}, {1, 0}});          // FieldChange
-        next = t + 18;
-    } else if (here == s.area) {
-        uint32_t w[4];
-        const float v[4] = {s.p[0], s.p[1] + 0.5f, s.p[2], 0};
-        std::memcpy(w, v, sizeof w);
-        script(0x800B32FCu, {{2, w[0]}, {2, w[1]}, {2, w[2]}, {2, w[3]}});   // CharaSetStartPosRot
-        next = t + 3;
-    }
-    if (at == stops.size()) rt_log("tour: done");
+    tour_runner->frame(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 void install() {
     // The game refuses to start with a bare Wii Remote. Report a Classic
