@@ -43,12 +43,33 @@ code that loads a save, which already knows how to put the player in an area at 
 4. Give `Options::shader_count` something that counts the shaders recorded so far (the list's lines:
    `tour::count_file_lines`), and `Options::report_path` a file. The report says how many new shaders
    each stop found, so stops that find nothing can be dropped.
-5. Run it on a copy of the saves. Long tours can get stuck; split the stop file into runs of a few
+5. Call `tour::request_background()` before SDL starts, so the tour runs with no window (below).
+6. Run it on a copy of the saves. Long tours can get stuck; split the stop file into runs of a few
    areas from a fresh save.
 
-Pandora's Tower: `PANDORA_TOUR=50 PANDORA_TOUR_STOPS=stops.txt pandora-tower/run.sh` starts after 50 s;
+Pandora's Tower: `MENU=0 PANDORA_TOUR=50 PANDORA_TOUR_STOPS=stops.txt pandora-tower/run.sh` starts after 50 s, in the background;
 `pandora-tower/tour_points.py` makes the stops from the disc's own spawn tables (game data: never commit
 its output). `PANDORA_TOUR_REPORT` and `PANDORA_TOUR_LIST` change where the report goes and which list is counted.
+
+## It runs in the background
+
+A tour opens no window, plays no sound and takes no input from the person at the computer. The game
+still renders on the real GPU, into an image nobody sees, because the renderer has to generate each
+shader for the list to record it.
+
+- `tour::request_background()` asks SDL for this (`SDL_VIDEO_DRIVER=offscreen`, `SDL_AUDIO_DRIVER=dummy`,
+  unless already set). Call it before the program starts SDL. A static initializer does that:
+
+  ```cpp
+  const bool tour_hidden = std::getenv("MY_GAME_TOUR") && (tour::request_background(), true);
+  ```
+
+- Pandora's Tower does this whenever `PANDORA_TOUR` is set; `PANDORA_TOUR_WINDOW=1` shows the window
+  for debugging.
+- A runtime that doesn't use SDL needs the same two things its own way: a window that is never shown
+  (or an offscreen surface) with a working GPU context, and a silent audio output that still consumes
+  samples at the normal rate, so a game that waits on audio keeps running.
+- Everything the tour reports goes to files: the log, the report TSV and the shader list.
 
 ## Stop files
 

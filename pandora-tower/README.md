@@ -54,7 +54,8 @@ makes the stops from the disc (its output is game data: do not commit it). Then 
 boss fight, and `scan` logs which numbers the area has. Use a fresh game for
 every 8 stops or so: on long tours the hero gets stuck on the travel map. New shaders
 are written to `shaderlist.txt` next to the folder the game runs in, and `tour-report.tsv` beside it
-says how many each stop found. While the tour runs, B and A are pressed every 2 s (out of the travel map, past messages).
+says how many each stop found. While the tour runs, B and A are pressed every 2 s (out of the travel map, past messages). It runs with no window and
+no sound (`PANDORA_TOUR_WINDOW=1` shows it).
 
 - `names.tsv`: where Nintendo's library functions are in this executable (names
   and addresses only). Made by `kin_names.py`, which matched them against The

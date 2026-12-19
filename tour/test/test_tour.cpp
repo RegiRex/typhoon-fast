@@ -139,9 +139,17 @@ void report_file() {
     CHECK(tour::count_file_lines("no such file") == 0);
     std::remove(o.report_path.c_str());
 }
+void background() {
+    unsetenv("SDL_VIDEO_DRIVER");
+    setenv("SDL_AUDIO_DRIVER", "pipewire", 1);                  // one already chosen stays
+    tour::request_background();
+    CHECK(std::string(std::getenv("SDL_VIDEO_DRIVER")) == "offscreen");
+    CHECK(std::string(std::getenv("SDL_AUDIO_DRIVER")) == "pipewire");
+}
 }  // namespace
 
 int main() {
+    background();
     parse();
     whole_tour();
     waits_for_start_and_ready();

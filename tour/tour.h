@@ -116,6 +116,13 @@ private:
     size_t shaders_at_stop_ = 0;
 };
 
+// Asks for no window and no sound: sets SDL_VIDEO_DRIVER=offscreen and SDL_AUDIO_DRIVER=dummy
+// unless they are already set. Call it before the program starts SDL (a static initializer
+// does: see README.md). The game still renders, offscreen on the real GPU, so its shaders are
+// still generated and recorded; nothing appears on screen and nothing takes input from the
+// person at the computer. A runtime that does not use SDL needs its own equivalent.
+void request_background();
+
 // Lines in a file (the shader list, for Options::shader_count); 0 if it is not there.
 size_t count_file_lines(const std::string& path);
 

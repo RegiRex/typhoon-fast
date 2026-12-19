@@ -88,6 +88,17 @@ bool parse_stops(const std::string& path, std::vector<Stop>& out, std::string* e
     return parse_stops_text(ss.str(), out, error);
 }
 
+void request_background() {
+    for (auto [name, value] : {std::pair<const char*, const char*>{"SDL_VIDEO_DRIVER", "offscreen"}, {"SDL_AUDIO_DRIVER", "dummy"}}) {
+        if (std::getenv(name)) continue;
+#ifdef _WIN32
+        _putenv_s(name, value);
+#else
+        setenv(name, value, 0);
+#endif
+    }
+}
+
 size_t count_file_lines(const std::string& path) {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return 0;

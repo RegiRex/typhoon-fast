@@ -272,6 +272,9 @@ void install() {
     // New shaders link in the background instead of holding up the game (video.cpp).
     if (!std::getenv("WIIKIT_LINK_LATER")) setenv("WIIKIT_LINK_LATER", "1", 1);
 }
+// The tour runs in the background: no window, no sound (PANDORA_TOUR_WINDOW=1 shows it).
+// Set before main() starts SDL.
+const bool tour_hidden = std::getenv("PANDORA_TOUR") && !std::getenv("PANDORA_TOUR_WINDOW") && (tour::request_background(), true);
 // Read before install() runs. Areas load into memory faster than the old ones leave it: more of it.
 const bool more_memory = std::getenv("WIIKIT_MEM2") || !setenv("WIIKIT_MEM2", "128", 1);
 RtGameLayer layer("Pandora's Tower", install);
